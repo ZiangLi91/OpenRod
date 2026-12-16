@@ -29,3 +29,9 @@ python ../benchmarks/report.py
 29 项检查覆盖质量矩阵、刚体转动、纯弯曲、刚度导数、模态频率、导环受力、松弛与能量收支等。当前没有实测材料、空气阻力、真实线组和入水模型。示例中的末态横坐标不能作为抛距。
 
 独立的飞钓参考算例采用已修正的质量矩阵，线速仍与论文有差异。后续实验应分开记录参数标定与独立验证工况。提交修改请参考[贡献说明](CONTRIBUTING.md)。许可证为 [Apache 2.0](LICENSE)。
+
+## 制造设计
+
+[裁片、铺层与配件说明](docs/manufacturing.md) · [路亚竿设计](examples/manufacturing/spinning.json) · [台钓竿节](examples/manufacturing/pole-section.json)
+
+运行 `python -m openrod.manufacturing examples/manufacturing/spinning.json results/spinning` 生成排料图、逐层裁切表、物料清单、装配位置和竿身截面表。示例仅供设计评审。

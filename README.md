@@ -47,3 +47,7 @@ The HHT integrator uses numerical damping. The model omits material damping, lin
 The independent fly-casting example revisits [Wang and Wereley (2011)](https://doi.org/10.3233/SAV-2010-0605). Its rod mass matrix uses node-major ordering. Remaining differences in line velocity are unresolved. The paper is not bundled.
 
 [Contributing](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
+
+## Manufacturing drafts
+
+Run `python -m openrod.manufacturing examples/manufacturing/spinning.json results/spinning` to generate ply outlines, a roll layout, a bill of materials, a section profile and hardware stations. See the [design inputs](examples/manufacturing) and [model assumptions](docs/manufacturing.md). The examples are unqualified drafts. Run `python -m unittest discover -s tests` for manufacturing checks.

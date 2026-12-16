@@ -1,0 +1,52 @@
+{
+  "materials": {
+    "ud150": {
+      "supplier": "Easy Composites",
+      "sku": "XPREG XC130-C12UD-150(300)",
+      "roll_mm": 300,
+      "cured_mm": 0.15,
+      "fibre_gsm": 150,
+      "resin_fraction": 0.37,
+      "source": "https://www.easycomposites.co.uk/xc130-150g-unidirectional-prepreg-carbon-fibre"
+    }
+  },
+  "parts_source": "https://anglersresource.net/wp-content/uploads/2021/04/ANGLERS-RESOURCE-2020-CATALOG-low-res.pdf",
+  "parts": {
+    "kl16": {
+      "kind": "guide",
+      "brand": "Fuji",
+      "model": "BCKLAG-H",
+      "size": "16H",
+      "review": "静载校环"
+    },
+    "kl8": {
+      "kind": "guide",
+      "brand": "Fuji",
+      "model": "BCKLAG-H",
+      "size": "8H",
+      "review": "校核过线高度"
+    },
+    "kt5": {
+      "kind": "guide",
+      "brand": "Fuji",
+      "model": "BCKTAG",
+      "size": "5",
+      "review": "校核过线高度"
+    },
+    "top": {
+      "kind": "tip",
+      "brand": "Fuji",
+      "model": "BCLGAT",
+      "size": "5",
+      "review": "实测涂装后梢径再选套管"
+    },
+    "dps": {
+      "kind": "seat",
+      "brand": "Fuji",
+      "model": "DPSM16BC",
+      "size": "16",
+      "review": "中心定位，需校核全长间隙及衬套",
+      "bore_mm": 15.5
+    }
+  }
+}

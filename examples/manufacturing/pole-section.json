@@ -1,0 +1,80 @@
+{
+  "name": "pole-section",
+  "revision": "A-draft",
+  "length_mm": 900,
+  "mandrel_mm": [
+    7.2,
+    5.6
+  ],
+  "edge_mm": 15,
+  "gap_mm": 5,
+  "plies": [
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 0,
+      "span_mm": [
+        0,
+        900
+      ],
+      "lap_mm": 1,
+      "role": "内层纵向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 180,
+      "span_mm": [
+        0,
+        900
+      ],
+      "lap_mm": 1,
+      "role": "外层纵向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 90,
+      "span_mm": [
+        0,
+        648
+      ],
+      "lap_mm": 1,
+      "role": "下段补强"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 45,
+      "seam_deg": 270,
+      "span_mm": [
+        100,
+        350
+      ],
+      "lap_mm": 1,
+      "role": "局部斜向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": -45,
+      "seam_deg": 90,
+      "span_mm": [
+        100,
+        350
+      ],
+      "lap_mm": 1,
+      "role": "局部反向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 90,
+      "seam_deg": 180,
+      "span_mm": [
+        150,
+        250
+      ],
+      "lap_mm": 1,
+      "role": "环向补强"
+    }
+  ],
+  "parts": []
+}

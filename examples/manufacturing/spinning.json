@@ -1,0 +1,115 @@
+{
+  "name": "spinning",
+  "revision": "A-draft",
+  "length_mm": 1980,
+  "mandrel_mm": [
+    10,
+    1.4
+  ],
+  "edge_mm": 15,
+  "gap_mm": 5,
+  "plies": [
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 0,
+      "span_mm": [
+        0,
+        1980
+      ],
+      "lap_mm": 1,
+      "role": "内层纵向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 180,
+      "span_mm": [
+        0,
+        1980
+      ],
+      "lap_mm": 1,
+      "role": "外层纵向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 0,
+      "seam_deg": 90,
+      "span_mm": [
+        0,
+        1425
+      ],
+      "lap_mm": 1,
+      "role": "下段补强"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 45,
+      "seam_deg": 270,
+      "span_mm": [
+        100,
+        350
+      ],
+      "lap_mm": 1,
+      "role": "局部斜向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": -45,
+      "seam_deg": 90,
+      "span_mm": [
+        100,
+        350
+      ],
+      "lap_mm": 1,
+      "role": "局部反向"
+    },
+    {
+      "material": "ud150",
+      "angle_deg": 90,
+      "seam_deg": 180,
+      "span_mm": [
+        150,
+        250
+      ],
+      "lap_mm": 1,
+      "role": "环向补强"
+    }
+  ],
+  "parts": [
+    {
+      "id": "dps",
+      "positions_mm": [
+        200
+      ]
+    },
+    {
+      "id": "kl16",
+      "positions_mm": [
+        820
+      ]
+    },
+    {
+      "id": "kl8",
+      "positions_mm": [
+        1110
+      ]
+    },
+    {
+      "id": "kt5",
+      "positions_mm": [
+        1340,
+        1530,
+        1680,
+        1800,
+        1900
+      ]
+    },
+    {
+      "id": "top",
+      "positions_mm": [
+        1980
+      ]
+    }
+  ]
+}
