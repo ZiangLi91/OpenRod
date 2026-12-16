@@ -51,3 +51,7 @@ The independent fly-casting example revisits [Wang and Wereley (2011)](https://d
 ## Manufacturing drafts
 
 Run `python -m openrod.manufacturing examples/manufacturing/spinning.json results/spinning` to generate ply outlines, a roll layout, a bill of materials, a section profile and hardware stations. See the [design inputs](examples/manufacturing) and [model assumptions](docs/manufacturing.md). The examples are unqualified drafts. Run `python -m unittest discover -s tests` for manufacturing checks.
+
+## Design search
+
+Run `python -m openrod.search examples/design/lure.json results/trial` to screen a discrete set of layups, mandrels and guide positions, then export manufacturing drafts and cast histories for the baseline and selected designs. The [design notes](docs/design.md) describe the laminate assumptions, restrictions and offline comparison tool. Material constants and installed hardware masses are illustrative.

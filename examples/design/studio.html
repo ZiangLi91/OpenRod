@@ -1,0 +1,63 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenRod · 设计对比</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f3f1;color:#163637;font:14px/1.65 system-ui}header{background:#102e31;color:white;padding:18px 5%;display:flex;align-items:center;gap:18px}header strong{font-size:23px;letter-spacing:-1px}header i{font-size:12px;color:#8bdfc7;margin-left:auto}main{max-width:1280px;margin:auto;padding:22px 3%}section,aside{border-radius:13px;background:white;padding:18px;min-width:0}article{display:grid;grid-template-columns:245px 1fr;align-items:start;gap:18px}h2{margin:0;font-size:17px}h3{font-size:14px;color:#187768;margin:15px 0 4px}p{margin:6px 0 16px;color:#526665}button,select,input{border:1px solid #ccd8d4;background:white;border-radius:7px;color:#163637;padding:8px;font:inherit;cursor:pointer}select,input{width:100%;margin:2px 0 8px}button:hover,button.on{background:#116c60;color:white}nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:13px}#total{margin-left:auto}#cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}#cards div{background:#eef7f3;padding:10px;border-radius:9px}b{font-size:22px;display:block}small{color:#536a69}svg{width:100%;display:block}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}td,th{padding:6px 9px;border-bottom:1px solid #e1e8e6}th{position:sticky;top:0;background:#f7f8f7}tbody tr{cursor:pointer}tr.pick,tr:hover{background:#dbf3e9}#list{overflow:auto;max-height:302px}#detail{padding:10px 0}#save{float:right}#pair{display:flex;gap:6px}#pair input{min-width:0}#changes{color:#096457;font-weight:600}label{display:block}footer{padding:18px 0;color:#526665} @media(max-width:780px){article{grid-template-columns:1fr}#cards{grid-template-columns:repeat(2,1fr)}header i{display:none}#save{float:none}}
+</style>
+<header><strong>OpenRod</strong> 设计对比 <i>研究原型　/　合成参数</i></header>
+<main><nav><button id="lure" onclick="loadGrid(0)">路亚竿 · 1.98 m</button><button id="pole" onclick="loadGrid(1)">台钓竿 · 4.50 m</button><span id="total"></span></nav>
+<article><aside><h2>设定目标</h2><h3>优先选择</h3><select id="sort"><option value="mass_g">质量最低</option><option value="swing_kg_m2">挥动惯量最低</option><option value="frequency_hz">一阶频率最高</option><option value="cg_mm">重心最靠后</option></select>
+<label>质量上限 · g<input type=number id="cap" placeholder="不限"></label>
+<label>最低一阶频率 · Hz<input type=number step=.1 id="hz"></label>
+竿尖柔度区间 · mm/N<div id="pair"><input aria-label="最小柔度" id="low" type=number><input aria-label="最大柔度" id="high" type=number></div>
+<h3>锁定设计参数</h3><div id="locks"></div><button onclick="loadGrid(index)">恢复默认</button></aside>
+<section><button id="save" onclick="downloadJob()">导出所选方案 JSON</button><h2 id="selection"></h2>
+<div id="detail"><div id="cards"></div><div id="changes"></div>
+<h3>小载荷下的竿形 · 每 0.01 N 梢端横向力</h3>
+<small>绿色为当前方案，灰色虚线为原始设计。横轴从竿底到竿尖，纵向位移放大显示。</small>
+<svg id="plot" viewBox="0 0 780 175"></svg>
+<div id="extra"></div></div>
+<h3>符合条件的方案 · 点击表格行切换</h3><div id="list"></div></section></article>
+<footer>本页筛选预先计算的离散组合。UD150 使用目录几何和假设弹性常数，Demo 为虚拟材料。配件质量为假设值。质量仅含已建模的竿管与配件。台钓模型为单根等效锥管，未含套接节。频率按竿底夹持、无饵状态计算。页面未预测抛距和强度。导出的 JSON 可交给 OpenRod 重新生成制造草图和抛投计算。</footer></main>
+<script>
+const grids=/*STUDIES*/;
+const $=s=>document.getElementById(s);
+let index,grid,keys,chosen,filtered;
+const labels=['第三层材料','第三层终点 mm','芯模根径 mm','正向斜层 °','首个导环位置 mm'];
+function loadGrid(n){
+ index=n;grid=grids[n];keys=Object.keys(grid.job.variables);
+ $('lure').className=n?'':'on';$('pole').className=n?'on':'';
+ $('locks').innerHTML=keys.map((k,i)=>'<label>'+labels[i]+'<select id="p'+i+'"><option value="">不限</option>'+grid.job.variables[k].map(v=>'<option>'+v+'</option>').join('')+'</select></label>').join('');
+ $('cap').value='';$('sort').value='mass_g';$('hz').value=grid.job.limits.frequency_hz[0];
+ [$('low').value,$('high').value]=grid.job.limits.compliance_mm_N;
+ document.querySelectorAll('input,select').forEach(x=>x.oninput=refresh);refresh()
+}
+function refresh(){
+ const sort=$('sort').value,dir=sort==='frequency_hz'?-1:1;
+ filtered=grid.rows.filter(r=>{let m=r.metrics;
+ return m&&m.mass_g<=+($('cap').value||Infinity)&&m.frequency_hz>=+$('hz').value&&m.compliance_mm_N>=+$('low').value&&m.compliance_mm_N<=+($('high').value||Infinity)&&keys.every((k,i)=>!$('p'+i).value||String(r.changes[k])===$('p'+i).value)
+ }).sort((a,b)=>{let d=a.metrics[sort]-b.metrics[sort];return Math.abs(d)>1e-10?dir*d:b.metrics.frequency_hz-a.metrics.frequency_hz});
+ $('total').textContent=filtered.length+' / '+grid.rows.length+' 个方案满足条件';
+ $('list').innerHTML='<table><thead><tr><th>编号</th><th>质量 g</th><th>频率 Hz</th><th>柔度</th><th>重心 mm</th><th>材料</th><th>补强 mm</th><th>根径 mm</th><th>角度 °</th>'+(index?'':'<th>首环 mm</th>')+'</tr></thead><tbody>'+filtered.map((r,i)=>'<tr onclick="pick('+i+')">'+[r.id,r.metrics.mass_g.toFixed(2),r.metrics.frequency_hz.toFixed(3),r.metrics.compliance_mm_N.toFixed(1),r.metrics.cg_mm.toFixed(1),...keys.map(k=>r.changes[k])].map(s=>'<td>'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+ $('list').scrollTop=0;pick(0)
+}
+function pick(i){
+ chosen=filtered[i];$('save').disabled=!chosen;$('detail').hidden=!chosen;
+ $('selection').textContent=chosen?'方案 '+chosen.id+'　/　与原设计比较':'没有满足全部条件的组合';
+ if(!chosen)return;
+ document.querySelectorAll('tbody tr').forEach((tr,j)=>tr.className=i===j?'pick':'');
+ let m=chosen.metrics,ref=grid.reference;
+ $('cards').innerHTML=[['mass_g','质量 g',2],['frequency_hz','一阶频率 Hz',3],['compliance_mm_N','柔度 mm/N',1],['cg_mm','重心 mm',1]].map(([k,s,d])=>'<div>'+s+'<b>'+m[k].toFixed(d)+'</b><small>原设计 '+grid.base[k].toFixed(d)+'</small></div>').join('');
+ $('changes').textContent=keys.map((k,j)=>ref.changes[k]===chosen.changes[k]?'':labels[j]+'　'+ref.changes[k]+' → '+chosen.changes[k]).filter(Boolean).join('　·　')||'与原设计相同';
+ let L=grid.job.case.design.length_mm,Y=Math.max(m.compliance_mm_N,grid.base.compliance_mm_N);
+ $('plot').innerHTML=[0,.5,1].map(v=>'<path d="M55 '+(18+v*121)+'h691" stroke="#d3dfdc"/><text x="6" y="'+(23+v*121)+'" font-size="13">'+(Y*v*.01).toFixed(2)+'</text><text x="'+(55+v*685)+'" y="164" text-anchor="middle" font-size="13">'+L*v+' mm</text>').join('')+[ref,chosen].map((r,j)=>'<polyline stroke="'+(j?'#008470':'#899698')+'" stroke-width="3" stroke-dasharray="'+(j?'none':'7 5')+'" fill="none" points="'+r.curve.map(([x,y])=>[55+691*x/L,18+121*y/Y].join(',')).join(' ')+'"/>').join('');
+ $('extra').textContent='绕 '+grid.job.case.balance_pivot_mm+' mm 处的挥动惯量 '+m.swing_kg_m2.toFixed(5)+' kg·m²　水平持重力矩 '+m.torque_Nm.toFixed(3)+' N·m'
+}
+function downloadJob(){
+ if(!chosen)return;
+ const j=JSON.parse(JSON.stringify(grid.job));
+ for(let k of keys){let path=k.split('.'),last=path.pop();path.reduce((a,b)=>a[b],j.case)[last]=chosen.changes[k]}
+ j.variables={};j.limits={};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));a.download='OpenRod-'+j.case.motion.mode+'-'+chosen.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+loadGrid(0)
+</script></html>

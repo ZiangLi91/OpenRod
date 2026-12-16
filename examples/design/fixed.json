@@ -1,0 +1,230 @@
+{
+  "case": {
+    "schema": 1,
+    "design": {
+      "name": "pole-surrogate",
+      "revision": "A-draft",
+      "length_mm": 4500,
+      "mandrel_mm": [
+        16,
+        1.6
+      ],
+      "edge_mm": 15,
+      "gap_mm": 5,
+      "plies": [
+        {
+          "material": "ud150",
+          "angle_deg": 0,
+          "seam_deg": 0,
+          "span_mm": [
+            0,
+            4500
+          ],
+          "lap_mm": 1,
+          "role": "内层纵向"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": 0,
+          "seam_deg": 180,
+          "span_mm": [
+            0,
+            4500
+          ],
+          "lap_mm": 1,
+          "role": "外层纵向"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": 0,
+          "seam_deg": 90,
+          "span_mm": [
+            0,
+            3300
+          ],
+          "lap_mm": 1,
+          "role": "下段补强"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": 0,
+          "seam_deg": 270,
+          "span_mm": [
+            0,
+            2400
+          ],
+          "lap_mm": 1,
+          "role": "下段补强"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": 45,
+          "seam_deg": 270,
+          "span_mm": [
+            100,
+            350
+          ],
+          "lap_mm": 1,
+          "role": "局部斜向"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": -45,
+          "seam_deg": 90,
+          "span_mm": [
+            100,
+            350
+          ],
+          "lap_mm": 1,
+          "role": "局部反向"
+        },
+        {
+          "material": "ud150",
+          "angle_deg": 90,
+          "seam_deg": 180,
+          "span_mm": [
+            150,
+            250
+          ],
+          "lap_mm": 1,
+          "role": "环向补强"
+        }
+      ],
+      "parts": []
+    },
+    "catalog": {
+      "materials": {
+        "ud150": {
+          "supplier": "Easy Composites",
+          "sku": "XPREG XC130-C12UD-150(300)",
+          "roll_mm": 300,
+          "cured_mm": 0.15,
+          "fibre_gsm": 150,
+          "resin_fraction": 0.37,
+          "source": "https://www.easycomposites.co.uk/xc130-150g-unidirectional-prepreg-carbon-fibre",
+          "elastic": {
+            "E1_GPa": 125,
+            "E2_GPa": 8,
+            "G12_GPa": 4.5,
+            "nu12": 0.28,
+            "density": 1550,
+            "basis": "Illustrative UD values, not supplier data"
+          }
+        },
+        "demo": {
+          "supplier": "Synthetic",
+          "sku": "Demo-UD",
+          "roll_mm": 300,
+          "cured_mm": 0.15,
+          "fibre_gsm": 150,
+          "resin_fraction": 0.37,
+          "source": "assumption",
+          "elastic": {
+            "E1_GPa": 150,
+            "E2_GPa": 7,
+            "G12_GPa": 4,
+            "nu12": 0.3,
+            "density": 1600,
+            "basis": "Synthetic high stiffness option"
+          }
+        }
+      },
+      "parts_source": "https://anglersresource.net/wp-content/uploads/2021/04/ANGLERS-RESOURCE-2020-CATALOG-low-res.pdf",
+      "parts": {
+        "kl16": {
+          "kind": "guide",
+          "brand": "Fuji",
+          "model": "BCKLAG-H",
+          "size": "16H",
+          "review": "静载校环",
+          "mass_g": 2.4,
+          "mass_basis": "Assumed including wraps"
+        },
+        "kl8": {
+          "kind": "guide",
+          "brand": "Fuji",
+          "model": "BCKLAG-H",
+          "size": "8H",
+          "review": "校核过线高度",
+          "mass_g": 1,
+          "mass_basis": "Assumed including wraps"
+        },
+        "kt5": {
+          "kind": "guide",
+          "brand": "Fuji",
+          "model": "BCKTAG",
+          "size": "5",
+          "review": "校核过线高度",
+          "mass_g": 0.28,
+          "mass_basis": "Assumed including wraps"
+        },
+        "top": {
+          "kind": "tip",
+          "brand": "Fuji",
+          "model": "BCLGAT",
+          "size": "5",
+          "review": "实测涂装后梢径再选套管",
+          "mass_g": 0.45,
+          "mass_basis": "Assumed including wraps"
+        },
+        "dps": {
+          "kind": "seat",
+          "brand": "Fuji",
+          "model": "DPSM16BC",
+          "size": "16",
+          "review": "中心定位，需校核全长间隙及衬套",
+          "bore_mm": 15.5,
+          "mass_g": 19,
+          "mass_basis": "Assumed including wraps"
+        }
+      }
+    },
+    "mesh_mm": 100,
+    "shear_factor": 0.5,
+    "balance_pivot_mm": 200,
+    "motion": {
+      "mode": "fixed",
+      "stroke_s": 0.45,
+      "stroke_deg": 24,
+      "payload_g": 3,
+      "drop_m": 3.7,
+      "line_N_m": 100,
+      "spool_g": 3,
+      "brake": 0.006,
+      "release_s": 0.21,
+      "dt_s": 0.00025,
+      "end_s": 0.6
+    }
+  },
+  "variables": {
+    "design.plies.2.material": [
+      "ud150",
+      "demo"
+    ],
+    "design.plies.2.span_mm.1": [
+      2600,
+      3300,
+      3800
+    ],
+    "design.mandrel_mm.0": [
+      15,
+      16,
+      17
+    ],
+    "design.plies.4.angle_deg": [
+      30,
+      45
+    ]
+  },
+  "limits": {
+    "compliance_mm_N": [
+      1050,
+      1255
+    ],
+    "frequency_hz": [
+      2.3,
+      5
+    ]
+  },
+  "minimize": "mass_g"
+}

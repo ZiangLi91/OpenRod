@@ -35,3 +35,7 @@ python ../benchmarks/report.py
 [裁片、铺层与配件说明](docs/manufacturing.md) · [路亚竿设计](examples/manufacturing/spinning.json) · [台钓竿节](examples/manufacturing/pole-section.json)
 
 运行 `python -m openrod.manufacturing examples/manufacturing/spinning.json results/spinning` 生成排料图、逐层裁切表、物料清单、装配位置和竿身截面表。示例仅供设计评审。
+
+## 参数化设计与逆向筛选
+
+[设计工作流](docs/design.md)将材料、铺层、导环和轮座接到求解器。运行 `python -m openrod.search examples/design/lure.json results/trial` 可同时生成设计筛选结果、基准及入选方案的制造文件和抛投记录。运行 `python -m unittest discover -s tests` 检查材料、设计和制造模块。完整实物验证仍待开展。
