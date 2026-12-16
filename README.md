@@ -1,8 +1,8 @@
-# OpenRod Dynamics
+# OpenRod
 
 [中文说明](README.zh-CN.md) · [Numerical benchmarks](benchmarks/reference/convergence.csv) · [Model notes in Chinese](docs/model.zh-CN.md)
 
-OpenRod Dynamics simulates how a planar fishing rod bends and transfers force through a line to a payload. A tapered beam, frictionless guides, a tension-only elastic line and a point mass share one implicit solver. The lure example unlocks a rotating spool. The fixed-line example keeps the line length constant.
+OpenRod simulates how a planar fishing rod bends and transfers force through a line to a payload. A tapered beam, frictionless guides, a tension-only elastic line and a point mass share one implicit solver. The lure example unlocks a rotating spool. The fixed-line example keeps the line length constant.
 
 **Research prototype.** Both motions and all material properties are synthetic. Physical validation is pending. Do not use these runs as measured casting distances or structural limits.
 

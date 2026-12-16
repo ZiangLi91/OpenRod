@@ -1,4 +1,4 @@
-# OpenRod Dynamics
+# OpenRod
 
 [English](README.md) · [模型与假设](docs/model.zh-CN.md) · [收敛性数据](benchmarks/reference/convergence.csv)
 
