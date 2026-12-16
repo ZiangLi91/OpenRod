@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openrod-dynamics"
+version = "0.2.0.dev0"
+description = "Planar casting dynamics for lure and fixed-line fishing rods"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+license = "Apache-2.0"
+
+[tool.setuptools.packages.find]
+where = ["src"]

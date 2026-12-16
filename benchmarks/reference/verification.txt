@@ -1,0 +1,29 @@
+mass sum 0                       0  limit 1e-12
+cross mass 0                     0  limit 1e-12
+mass sum 1                       0  limit 1e-12
+cross mass 1                     0  limit 1e-12
+mass sum 2                       0  limit 1e-12
+cross mass 2                     0  limit 1e-12
+rigid rotation force             8.1909e-09  limit 1e-07
+rigid rotation energy            1.554e-24  limit 1e-19
+pi bending residual              5.5283e-09  limit 1e-07
+pi bending tip position          0.00025574  limit 0.0003
+pi bending energy                0  limit 1e-10
+beam tangent relative            3.2262e-11  limit 1e-07
+linear tip compliance relative   0.00024414  limit 0.0003
+axial compliance relative        7.4385e-15  limit 1e-09
+first freq vs slender limit      0.00011101  limit 0.001
+guide tangent relative           1.3084e-10  limit 1e-07
+taut line and spool load         3.5527e-15  limit 1e-10
+net internal force               0  limit 1e-12
+right angle guide load           0  limit 1e-10
+slack line                       0  limit 1e-12
+fixed work balance relative      4.7523e-06  limit 0.0002
+fixed initial tension            2.5247e-14  limit 1e-09
+fixed locked payout              0  limit 1e-12
+fixed tension nonnegative        0  limit 1e-12
+lure work balance relative       1.9122e-05  limit 0.0002
+lure initial tension             3.2238e-14  limit 1e-09
+lure locked payout               0  limit 1e-12
+payout after unlock              0  limit 0.5
+lure tension nonnegative         0  limit 1e-12

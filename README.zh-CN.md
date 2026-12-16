@@ -1,0 +1,31 @@
+# OpenRod Dynamics
+
+[English](README.md) · [模型与假设](docs/model.zh-CN.md) · [收敛性数据](benchmarks/reference/convergence.csv)
+
+研究路亚竿与台钓竿在挥动时怎样弯曲，以及鱼线张力如何影响竿形和饵坠运动。两个算例都使用合成参数，尚未通过实竿实验验证。
+
+| 算例 | 竿长 | 饵坠质量 | 线长与释放条件 |
+| --- | --- | --- | --- |
+| lure | 2.1 m | 12 g | 初始垂线 0.55 m，0.18 s 解锁旋转线杯 |
+| fixed | 4.5 m | 3 g | 定长线 3.7 m，单个等效坠 |
+
+## 运行
+
+在 Python 3.10 或更高版本的虚拟环境中，从项目根目录执行以下命令。
+
+```sh
+python -m pip install -e .
+mkdir -p results
+cd results
+python ../tests/verify.py > verification.txt
+OPENBLAS_NUM_THREADS=1 python ../benchmarks/run.py
+python ../benchmarks/report.py
+```
+
+打开 results/validation.html 查看动态竿形、饵坠轨迹和张力。验证程序失败时会报错退出。收敛测试覆盖 16、32、64、128 单元，采用 0.5、0.25、0.125 毫秒三个步长，具体组合见数据表。
+
+## 如何解读结果
+
+29 项检查覆盖质量矩阵、刚体转动、纯弯曲、刚度导数、模态频率、导环受力、松弛与能量收支等。当前没有实测材料、空气阻力、真实线组和入水模型。示例中的末态横坐标不能作为抛距。
+
+独立的飞钓参考算例采用已修正的质量矩阵，线速仍与论文有差异。后续实验应分开记录参数标定与独立验证工况。提交修改请参考[贡献说明](CONTRIBUTING.md)。许可证为 [Apache 2.0](LICENSE)。
