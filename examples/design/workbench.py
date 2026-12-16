@@ -1,0 +1,242 @@
+"""Serve the private OpenRod workbench on loopback. See docs/workbench.zh-CN.md."""
+
+import argparse
+from functools import lru_cache
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+# Dense linear algebra here uses small matrices; avoid oversubscribing a laptop.
+for _name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ[_name] = "1"
+
+import numpy as np
+
+from openrod.design import cast, evaluate
+from openrod.manufacturing import plan
+from openrod.search import scan, write_case
+
+HERE = Path(__file__).resolve().parent
+PRESETS = ("lure", "fixed")
+METRICS = (
+    "mass_g", "cg_mm", "frequency_hz", "compliance_mm_N",
+    "swing_kg_m2", "torque_Nm",
+)
+
+
+@lru_cache(maxsize=2)
+def preset(name):
+    if name not in PRESETS:
+        raise ValueError("Unknown preset")
+    return json.loads((HERE / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def number(value, lo, hi, label):
+    if type(value) not in (float, int) or not math.isfinite(value) or not lo <= value <= hi:
+        raise ValueError(f"{label} 必须在 {lo:g}–{hi:g} 之间")
+    return value
+
+
+def validate(case):
+    if case["schema"] != 1:
+        raise ValueError("不支持的设计版本")
+    d, c, p = case["design"], case["catalog"], case["motion"]
+    L = number(d["length_mm"], 50, 12000, "竿长")
+    mesh = number(case["mesh_mm"], L / 110, L, "网格间距")
+    number(case["balance_pivot_mm"], 0, L, "握持点")
+    number(case["shear_factor"], 0.01, 1, "剪切修正")
+    root, tip = d["mandrel_mm"]
+    number(root, 0.1, 150, "芯模根径")
+    number(tip, 0.1, root, "芯模梢径")
+    number(d["edge_mm"], 0, 500, "卷材边距")
+    number(d["gap_mm"], 0, 500, "裁片间距")
+    if not 1 <= len(d["plies"]) <= 16 or len(d["parts"]) > 16:
+        raise ValueError("最多支持 16 层铺层和 16 组配件")
+    breaks = {0, L}
+    for i, ply in enumerate(d["plies"], 1):
+        a, b = ply["span_mm"]
+        number(a, 0, L, f"第 {i} 层起点")
+        number(b, a, L, f"第 {i} 层终点")
+        if a == b:
+            raise ValueError(f"第 {i} 层长度不能为零")
+        breaks.update((a, b))
+        number(ply["angle_deg"], -90, 90, f"第 {i} 层纤维角")
+        number(ply["seam_deg"], 0, 359.999999, f"第 {i} 层接缝角")
+        number(ply["lap_mm"], 0, 300, f"第 {i} 层搭接")
+        mat = c["materials"][ply["material"]]
+        for k, lo, hi in (
+            ("cured_mm", .001, 10), ("roll_mm", 10, 4000),
+            ("fibre_gsm", 1, 3000), ("resin_fraction", 0, .99),
+        ):
+            number(mat[k], lo, hi, k)
+        for k, lo, hi in (
+            ("E1_GPa", .001, 2000), ("E2_GPa", .001, 2000),
+            ("G12_GPa", .001, 2000), ("density", 1, 30000), ("nu12", -.49, .49),
+        ):
+            number(mat["elastic"][k], lo, hi, k)
+    if sum(len(row["positions_mm"]) for row in d["parts"]) > 40:
+        raise ValueError("最多支持 40 个配件安装位置")
+    for row in d["parts"]:
+        spec = c["parts"][row["id"]]
+        number(spec["mass_g"], 0, 1000, "配件质量")
+        for x in row["positions_mm"]:
+            breaks.add(number(x, 0, L, "配件位置"))
+    cuts = sorted(breaks)
+    if sum(math.ceil((b - a) / mesh) for a, b in zip(cuts, cuts[1:])) > 140:
+        raise ValueError("网格单元过多，请增大间距")
+    if p["mode"] not in PRESETS:
+        raise ValueError("未知抛投模式")
+    for k, lo, hi in (
+        ("stroke_s", .02, 5), ("stroke_deg", 1, 175), ("payload_g", .01, 500),
+        ("drop_m", .005, 30), ("line_N_m", .01, 2000), ("spool_g", .01, 500),
+        ("brake", 0, 10), ("release_s", 0, 5), ("dt_s", .00002, .003),
+        ("end_s", .01, 3),
+    ):
+        number(p[k], lo, hi, k)
+    if p["end_s"] / p["dt_s"] > 6000:
+        raise ValueError("抛投积分步数超过 6000，请缩短时长或检查步长")
+    return case
+
+
+def static(case):
+    metrics, curve, sections = evaluate(case)
+    cuts, _, parts, _ = plan(case["design"], case["catalog"])
+    return dict(
+        metrics=metrics, curve=curve.tolist(), parts=parts, cuts=cuts,
+        stiffness=[[s["start_mm"], s["end_mm"], s["EI_Nm2"]] for s in sections],
+    )
+
+
+def sweep(body, case):
+    original = preset(case["motion"]["mode"])
+    variables, limits = body["variables"], body["limits"]
+    if set(variables) != set(original["variables"]):
+        raise ValueError("请保留当前模板支持的搜索参数")
+    total = 1
+    for key, values in variables.items():
+        if not isinstance(values, list) or not 1 <= len(values) <= 12:
+            raise ValueError("每个搜索参数需有 1–12 个候选值")
+        total *= len(values)
+        for value in values:
+            if key.endswith(".material"):
+                if type(value) is not str or value not in case["catalog"]["materials"]:
+                    raise ValueError("未知候选材料")
+            else:
+                number(value, -90, 12000, key)
+    if total > 144:
+        raise ValueError("组合太多，每次最多计算 144 组")
+    if not set(limits) <= set(METRICS):
+        raise ValueError("未知约束")
+    for low, high in limits.values():
+        number(low, -1e10, 1e10, "约束下限")
+        number(high, low, 1e10, "约束上限")
+    rows, best = scan(
+        dict(case=case, variables=variables, limits=limits, minimize=body["minimize"]),
+        validate_trial=validate,
+    )
+    return dict(best=best, rows=[
+        {k: v for k, v in row.items() if k not in ("curve", "EI")} for row in rows
+    ])
+
+
+def cast_result(case):
+    a, _ = cast(case)
+    if not np.isfinite(a).all():
+        raise ValueError("积分未得到有限结果；请检查时间步和输入")
+    return dict(
+        peak_speed=float(a[:, 5].max()), peak_tension=float(a[:, 6].max()),
+        balance_error=float(abs(a[:, -1]).max()),
+        trace=a[np.unique(np.r_[np.arange(0, len(a), max(1, math.ceil(len(a) / 500))), len(a) - 1]), :8].tolist(),
+    )
+
+
+def draft_zip(case):
+    stream = BytesIO()
+    with TemporaryDirectory(prefix="openrod-") as tmp, ZipFile(stream, "w", ZIP_DEFLATED) as zipf:
+        out = Path(tmp)
+        write_case(case, out, dynamic=False)
+        for file in sorted(out.iterdir()):
+            zipf.write(file, file.name)
+        zipf.writestr("DRAFT.txt", "Uncalibrated research draft. Not a released manufacturing pattern.\n")
+    return stream.getvalue()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, data, kind, *, status=HTTPStatus.OK, filename=None):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def json(self, data, status=HTTPStatus.OK):
+        self.reply(json.dumps(data, ensure_ascii=False, allow_nan=False).encode(), "application/json; charset=utf-8", status=status)
+
+    def allowed(self):
+        hosts = {f"{host}:{self.server.server_port}" for host in ("localhost", "127.0.0.1")}
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        return host in hosts and (origin is None or origin == "http://" + host)
+
+    def do_GET(self):
+        if not self.allowed():
+            return self.json({"error": "仅允许本机访问"}, HTTPStatus.FORBIDDEN)
+        assets = {
+            "/": ("workbench.html", "text/html; charset=utf-8"),
+            "/ui.css": ("workbench.css", "text/css; charset=utf-8"),
+            "/ui.js": ("workbench.js", "text/javascript; charset=utf-8"),
+        }
+        if self.path in assets:
+            filename, mime = assets[self.path]
+            return self.reply((HERE / filename).read_bytes(), mime)
+        if self.path in [f"/api/preset/{name}" for name in PRESETS]:
+            return self.json(preset(self.path.rsplit("/", 1)[1]))
+        self.json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        if not self.allowed() or self.headers.get_content_type() != "application/json":
+            return self.json({"error": "仅接受本机 JSON 请求"}, HTTPStatus.FORBIDDEN)
+        if self.path not in ("/api/static", "/api/cast", "/api/sweep", "/api/draft"):
+            return self.json({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= length <= 262144:
+                raise ValueError("输入过大或为空")
+            body = json.loads(self.rfile.read(length))
+            case = validate(body["case"])
+            if self.path == "/api/draft":
+                data = draft_zip(case)
+            else:
+                data = {"/api/static": static, "/api/cast": cast_result,
+                        "/api/sweep": lambda c: sweep(body, c)}[self.path](case)
+                return self.json(data)
+        except (ValueError, KeyError, IndexError, TypeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
+            return self.json({"error": f"算不了这份设计：{exc}"}, HTTPStatus.UNPROCESSABLE_ENTITY)
+        self.reply(data, "application/zip", filename="OpenRod-manufacturing-draft.zip")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        print(f"OpenRod 工作台：http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

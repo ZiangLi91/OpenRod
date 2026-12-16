@@ -27,7 +27,7 @@ def apply(case, changes):
     return result
 
 
-def scan(job):
+def scan(job, *, validate_trial=None):
     case = job["case"]
     if case["schema"] != 1:
         raise ValueError("Unknown design schema")
@@ -43,11 +43,13 @@ def scan(job):
     rows = []
     for i, opts in enumerate(product(*variables.values())):
         changes = dict(zip(variables, opts))
-        trial = apply(case, changes)
         row = dict(id=i + 1, changes=changes)
         try:
+            trial = apply(case, changes)
+            if validate_trial is not None:
+                validate_trial(trial)
             metrics, curve, sections = evaluate(trial)
-        except (ValueError, np.linalg.LinAlgError) as err:
+        except (ValueError, KeyError, IndexError, np.linalg.LinAlgError) as err:
             row.update(error=str(err))
         else:
             ok = all(lo <= metrics[k] <= hi for k, (lo, hi) in job["limits"].items())

@@ -4,7 +4,18 @@
 
 OpenRod simulates how a planar fishing rod bends and transfers force through a line to a payload. A tapered beam, frictionless guides, a tension-only elastic line and a point mass share one implicit solver. The lure example unlocks a rotating spool. The fixed-line example keeps the line length constant.
 
-**Research prototype.** Both motions and all material properties are synthetic. Physical validation is pending. Do not use these runs as measured casting distances or structural limits.
+**Research prototype.** Motions and material constants in the built-in templates are illustrative, not measurements. Physical validation is pending. Do not use these runs as measured casting distances or structural limits.
+
+## Start the workbench
+
+On macOS, double-click **启动 OpenRod.command** in the unpacked project. Or, with Python 3.10+ and an active virtual environment, run these commands from the project folder:
+
+```sh
+python -m pip install -e .
+python examples/design/workbench.py
+```
+
+Open the local address printed in the terminal. The four pages cover rod design, casting, design search, and file export. Start with the lure rod: change the mandrel butt diameter from 10 to 10.5 mm and recompute. The interface runs the included Python solver; opening the raw HTML file will not run the workbench. See the [workbench guide (中文)](docs/workbench.zh-CN.md).
 
 ## Run the checks
 
@@ -13,6 +24,7 @@ Use Python 3.10 or newer in a virtual environment. From the repository root run
 ```sh
 python -m pip install -e .
 python tests/verify.py
+python -m unittest discover -s tests
 ```
 
 ## Try a cast

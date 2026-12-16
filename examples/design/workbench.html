@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenRod · 鱼竿设计工作台</title>
+<link rel="stylesheet" href="/ui.css"><script src="/ui.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#active-page">跳到当前页面内容</a>
+<header class="topbar"><div class="shell bar">
+  <div class="brand"><span class="logo" aria-hidden="true">◒</span> OpenRod <span class="edition">鱼竿设计工作台</span></div>
+  <div class="header-actions"><button class="topbutton" id="import">导入设计</button><input id="file" type="file" accept=".json,application/json" hidden><button class="topbutton" id="export">保存设计</button></div>
+</div></header>
+<main class="shell">
+  <div class="project-row">
+    <div><p class="eyebrow">当前设计</p><div class="project-name"><strong id="project-name">正在载入…</strong> <span class="tag" id="design-state">模板</span></div><p class="project-meta" id="project-meta"></p></div>
+    <div class="project-actions"><div class="segments" aria-label="选择竿型"><button id="lure" aria-pressed="true">路亚竿</button><button id="fixed" aria-pressed="false">台钓竿</button></div><button id="reset" class="subtle">恢复模板</button></div>
+  </div>
+  <nav class="workflow" aria-label="工作台分页">
+    <a href="#design" data-page="design" aria-current="page"><span class="step">01</span><span><strong>竿体设计</strong><small>改参数，看竿体</small></span></a>
+    <a href="#casting" data-page="casting"><span class="step">02</span><span><strong>抛投模拟</strong><small>看饵速和线张力</small></span></a>
+    <a href="#search" data-page="search"><span class="step">03</span><span><strong>找方案</strong><small>设目标，比较结果</small></span></a>
+    <a href="#export-files" data-page="export-files"><span class="step">04</span><span><strong>导出文件</strong><small>保存设计和裁片</small></span></a>
+  </nav>
+  <div role="status" id="status" class="status" aria-live="polite">正在载入模板…</div>
+  <div id="active-page" tabindex="-1" class="content">
+    <section id="design" class="page" aria-labelledby="design-title">
+      <div class="pagehead"><div><p class="eyebrow">01 / 竿体</p><h1 id="design-title" tabindex="-1">这支竿有多重、多硬？</h1><p id="design-example">改一点芯模根径，再点「计算竿体」，看质量和弯曲怎么变。</p></div></div>
+      <div class="workspace">
+        <section class="panel editor" aria-label="设计参数">
+          <div class="panel-heading"><div><p class="eyebrow">输入尺寸和结构</p><h2>设计参数</h2></div></div>
+          <div id="inputs"></div>
+          <div class="runbox"><button class="primary" id="calculate">计算竿体</button></div>
+          <div id="design-details"></div>
+        </section>
+        <section class="panel output" aria-label="竿体计算结果">
+          <div class="panel-heading"><div><p class="eyebrow">本次计算</p><h2>竿体结果</h2></div><span class="tag">对照：原始模板</span></div>
+          <div id="metrics" class="metrics"><p>正在载入结果…</p></div>
+          <div class="figtitle"><div><h3>受力后怎么弯？</h3><p>夹住竿底，在竿尖施加 0.01 N 的小力。图中竖向位移已放大。</p></div><div class="legend"><span>当前</span><span>模板</span></div></div>
+          <div id="flexplot" class="plot"></div>
+          <details class="output-details"><summary>查看各铺层和导环位置</summary>
+            <p class="helper">条带从内层排到外层。圆点是配件位置。</p>
+            <div id="layoutplot" class="plot"></div>
+          </details>
+          <div id="details" class="footnote"></div>
+        </section>
+      </div>
+      <div class="nextrow"><a class="action-link" href="#casting">下一页：抛投模拟 <span aria-hidden="true">→</span></a></div>
+    </section>
+    <section id="casting" class="page" aria-labelledby="casting-title" hidden>
+      <div class="pagehead"><div><p class="eyebrow">02 / 抛投</p><h1 id="casting-title" tabindex="-1">这支竿抛起来怎么样？</h1><p>用当前这支竿试抛。先从饵重入手，不用把所有参数都改一遍。</p></div></div>
+      <div class="workspace">
+        <section class="panel editor" aria-label="抛投参数">
+          <div class="panel-heading"><div><p class="eyebrow">挥竿和钓组</p><h2>抛投设置</h2></div></div>
+          <div id="motion-inputs"></div>
+          <div class="runbox"><button id="cast" class="primary">运行抛投</button></div>
+        </section>
+        <section class="panel output">
+          <div class="panel-heading"><div><p class="eyebrow">随时间变化</p><h2>抛投结果</h2></div><span class="tag">理论模拟</span></div>
+          <div id="castempty" class="empty"><strong>还没有抛投结果</strong><p>点「运行抛投」，这里会显示饵速和线张力的变化。</p></div>
+          <div id="castout"></div><div id="castplot" class="plot"></div>
+          <p class="footnote">这是模型里的饵速和线张力，不是实测抛距。</p>
+        </section>
+      </div>
+      <div class="nextrow"><a class="action-link" href="#search">下一页：按目标找方案 <span aria-hidden="true">→</span></a></div>
+    </section>
+    <section id="search" class="page" aria-labelledby="search-title" hidden>
+      <div class="pagehead"><div><p class="eyebrow">03 / 方案</p><h1 id="search-title" tabindex="-1">想更轻，又不想变太软？</h1><p>先订目标和底线，再让 OpenRod 挨个计算候选方案。不会自动替你换设计。</p></div></div>
+      <div class="workspace">
+        <section class="panel editor" aria-label="搜索条件">
+          <div class="panel-heading"><div><p class="eyebrow">先设目标</p><h2>怎么选</h2></div></div>
+          <div id="searchinputs"></div>
+          <div class="runbox"><button id="sweep" class="primary">开始搜索</button></div>
+        </section>
+        <section class="panel output">
+          <div class="panel-heading"><div><p class="eyebrow">再看方案</p><h2>筛选结果</h2></div></div>
+          <div id="searchempty" class="empty"><strong>还没有候选结果</strong><p>点「开始搜索」，这里会先给出符合约束的推荐方案。</p></div>
+          <div id="searchout"></div>
+        </section>
+      </div>
+      <div class="nextrow"><a class="action-link" href="#export-files">下一页：保存和导出 <span aria-hidden="true">→</span></a></div>
+    </section>
+    <section id="export-files" class="page" aria-labelledby="export-title" hidden>
+      <div class="pagehead"><div><p class="eyebrow">04 / 文件</p><h1 id="export-title" tabindex="-1">把这支竿带走。</h1><p>两个文件用途不同。下次还要改参数，就保存设计；要看裁片和用料，就下载制造草稿。</p></div></div>
+      <div class="export-grid">
+        <section class="panel output file-card"><p class="eyebrow">接着编辑</p><h2>设计文件 <span class="tag">JSON</span></h2><p>保存当前竿型、芯模、铺层、配件和抛投设置。下次点右上角「导入设计」打开。</p><button class="primary" id="export-page">保存设计 JSON</button></section>
+        <section class="panel output file-card"><p class="eyebrow">核对裁片和用料</p><h2>制造草稿 <span class="tag">ZIP</span></h2><p>用当前设计生成裁片 SVG、铺层表、配件表和材料清单。未实测校核，不宜直接下料。</p><button class="primary" id="draft">下载制造 ZIP</button></section>
+      </div>
+      <section class="panel output export-preview">
+        <div class="panel-heading"><div><p class="eyebrow">导出之前</p><h2>裁片尺寸预览</h2></div><button class="soft" id="preview">更新预览</button></div>
+        <p class="helper" id="cut-note">显示最近一次计算的当前方案。</p><div id="cutout"></div>
+      </section>
+      <div class="nextrow"><a class="action-link" href="#design"><span aria-hidden="true">←</span> 回到竿体设计</a></div>
+    </section>
+  </div>
+  <footer><span>模型预测，未做实物标定。台钓竿暂不含套接结构。</span><span>在本机计算，不上传设计。</span></footer>
+</main>
+</body></html>
