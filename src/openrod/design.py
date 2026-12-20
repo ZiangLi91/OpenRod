@@ -205,6 +205,16 @@ def cast(case, *, include_path=False, include_drive=False):
         or p["brake"] < 0
     ):
         raise ValueError("Invalid motion")
+    # 竿身材料阻尼（可选）：rod_damping_ratio 是一阶模态阻尼比 ζ₁（实测自由衰减得到），
+    # 换成刚度比例阻尼的时间常数 tau = 2ζ₁/ω₁，ω₁ 取竿底固支的一阶频率。高阶模态阻尼按频率成正比增大。
+    tau = None
+    if "rod_damping_ratio" in p:
+        zeta = p["rod_damping_ratio"]
+        if isinstance(zeta, bool) or not isinstance(zeta, (int, float)) or not math.isfinite(zeta) \
+                or not 0 <= zeta < 1:
+            raise ValueError("rod_damping_ratio must be in [0, 1)")
+        if zeta:
+            tau = 2 * zeta / (2 * np.pi * evaluate(case)[0]["frequency_hz"])
     result = simulate(
         beam,
         p["payload_g"] / 1000,
@@ -220,6 +230,7 @@ def cast(case, *, include_path=False, include_drive=False):
         include_drive=include_drive,
         line_EA=line_EA,
         guide_offsets=offsets,
+        rod_damping_s=tau,
     )
     if include_path:
         return (*result, ids[:-1] // 3)

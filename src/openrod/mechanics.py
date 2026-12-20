@@ -132,6 +132,32 @@ class Beam:
         # 返回：内力、组装后的切线刚度、应变能、各单元曲率
         return F, self.assemble(K), 0.5 * (strain * S).sum(), strain[:, 2]
 
+    def viscous(self, q, v, tau):
+        """Kelvin-Voigt material damping on the objective strain rates.
+
+        Stress = W * tau * d(strain)/dt with tau (s, scalar or per element), i.e.
+        stiffness-proportional damping: modal ratio zeta = tau * omega / 2. Rigid
+        motion produces no strain rate, so the swing itself is not resisted.
+        Returns force, damping matrix C = B^T W tau B (tangent w.r.t. velocity;
+        the small dB/dq term is left out of the tangent) and dissipated power.
+        """
+        # 材料阻尼（Kelvin-Voigt）：内力加上 刚度 × tau × 应变率。
+        # 应变率只来自真实变形，整根竿刚体转动时为 0，所以不会阻碍挥竿本身。
+        # 模态阻尼比 ζ = tau·ω/2，频率越高阻尼越大。
+        z = q[self.ids]
+        b, c = self.b, self.c
+        u, w = basis(z @ b)
+        U, V = (np.einsum("ni,nij->nj", a, self.G) for a in (u, w))
+        p = (U * z).sum(1)
+        r = (V * z).sum(1)
+        B = np.stack([U + r[:, None] * b, V - p[:, None] * b, np.broadcast_to(c, U.shape)], 1)
+        rate = np.einsum("nkj,nj->nk", B, v[self.ids])
+        Wd = self.W * np.reshape(tau, (-1, 1))
+        S = Wd * rate
+        F = np.bincount(self.ids.ravel(), (B * S[:, :, None]).sum(1).ravel(), minlength=self.N)
+        C = self.assemble(B.transpose(0, 2, 1) @ (Wd[:, :, None] * B))
+        return F, C, float((rate * S).sum())
+
 
 def cable(q, ids, rest, k, axial=None, offsets=None):
     """Line potential k/2 * positive_part(path_length - rest - payout)^2.
@@ -343,7 +369,7 @@ def simulate(
     dt=0.00025,
     end=0.6,
     alpha=0.15,
-    *, include_drive=False, line_EA=None, guide_offsets=None,
+    *, include_drive=False, line_EA=None, guide_offsets=None, rod_damping_s=None,
 ):
     """用 HHT-alpha 时间积分模拟鱼竿-鱼线-载荷系统。
 
@@ -363,6 +389,7 @@ def simulate(
         include_drive：是否额外返回驱动端反力等数据。
         line_EA：鱼线拉伸刚度 EA（N）。给出时鱼线刚度随放线长度变化，此时 k 不再使用。
         guide_offsets：每个线点离竿轴的距离（m，沿截面法向 v），即导环高度；缺省全为 0。
+        rod_damping_s：竿身材料阻尼时间常数 tau（s，标量或每单元一个），模态阻尼比 ζ = tau·ω/2；缺省不计。
 
     返回：
         rows：时间历程数组，每行含时间、杆端位置、载荷位置、载荷速度、
@@ -427,7 +454,10 @@ def simulate(
     rows = []
     states = []
     drive = []
-    work = loss = power = last = 0.0
+    work = loss = power = last = vis_last = 0.0
+    damped = rod_damping_s is not None and np.any(np.asarray(rod_damping_s) != 0)
+    if damped and (not np.isfinite(rod_damping_s).all() or np.any(np.asarray(rod_damping_s) < 0)):
+        raise ValueError("rod damping must be finite and non-negative")
     old = np.zeros_like(q)
     for i in range(round(end / dt) + 1):
         t = i * dt
@@ -451,11 +481,17 @@ def simulate(
             f, H, U, ten, curv = forces(q)
             # 线盘刹车阻尼力：brake * v[-1]
             f[-1] += brake * v[-1]
+            # 竿身材料阻尼（可选）
+            if damped:
+                Fv, Cv, pv = beam.viscous(q[:N], v[:N], rod_damping_s)
+                f[:N] += Fv
             # 残差 R = M*acc + (1-alpha)*f + alpha*old_f（HHT 加权）
             R = M @ acc + ((1 - alpha) * f + alpha * old if i else f)
             if i:
                 # 切线刚度加上阻尼项和惯性项（HHT 有效刚度）
                 H[-1, -1] += gamma * brake / (dt * beta)
+                if damped:
+                    H[:N, :N] += gamma / (dt * beta) * Cv
                 H = (1 - alpha) * H + M / (dt**2 * beta)
             # 收敛判据：每个自由自由度的残差 ≤ 1e-7（N 或 N·m）。
             # 网格很细时刚度很大，浮点舍入误差本身就可能超过 1e-7，所以逐行
@@ -474,6 +510,7 @@ def simulate(
         if i == unlock_step:
             acc[-1] = -f[-1] / spool_mass
         old = f.copy()
+        vis = pv if damped else 0.0
         # Instantaneous applied load at the prescribed butt, including inertia.
         # 握把处瞬时反力（含惯性项），用于计算输入功率
         reaction = (M @ acc + f)[:3]
@@ -482,7 +519,8 @@ def simulate(
             # 梯形积分累计输入功和刹车耗散
             work += dt * (power + p) / 2
             loss += dt * brake * (last**2 + v[-1] ** 2) / 2
-        power, last = p, v[-1]
+            loss += dt * (vis_last + vis) / 2
+        power, last, vis_last = p, v[-1], vis
         # 总能量 = 势能 + 动能
         energy = U + 0.5 * v @ M @ v
         if not i:
