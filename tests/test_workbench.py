@@ -308,5 +308,37 @@ class WorkbenchTest(unittest.TestCase):
             self.assertEqual(json.loads(zipf.read("case.json"))["design"]["mandrel_mm"][0], 10.5)
 
 
+
+
+class InverseEndpoint(unittest.TestCase):
+    def setUp(self):
+        self.case = workbench.validate(workbench.preset("lure")["case"])
+
+    def test_fits_and_rounds(self):
+        res = workbench.inverse(dict(
+            variables={"design.mandrel_mm.0": [8, 12], "design.mandrel_mm.1": [1.12, 1.68],
+                       "design.plies.2.span_mm.1": [800, 1980]},
+            targets=[{"load_g": 100, "drop_mm": 280}, {"load_g": 300, "drop_mm": 640}, {"mass_g": 33}],
+            bare=True), self.case)
+        self.assertTrue(res["reached"])
+        self.assertNotIn("case", res)
+        for path, v in res["changes"].items():
+            step = 1.0 if "plies" in path else 0.01
+            self.assertAlmostEqual(v / step, round(v / step), places=6)
+        json.dumps(res, allow_nan=False)
+
+    def test_rejects_other_fields(self):
+        for variables in ({"design.length_mm": [1000, 2000]},
+                          {"design.plies.99.span_mm.1": [0, 10]},
+                          {"design.plies.0.angle_deg": [0, 10]},
+                          {"design.mandrel_mm.0": [12, 8]}):
+            with self.assertRaises(ValueError):
+                workbench.inverse(dict(variables=variables,
+                                       targets=[{"load_g": 100, "drop_mm": 280}]), self.case)
+        with self.assertRaises(ValueError):
+            workbench.inverse(dict(variables={"design.mandrel_mm.0": [8, 12]},
+                                   targets=[{"load_g": 100, "drop_mm": 280, "extra": 1}]), self.case)
+
+
 if __name__ == "__main__":
     unittest.main()

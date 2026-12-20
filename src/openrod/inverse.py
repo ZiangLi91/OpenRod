@@ -96,7 +96,8 @@ def predict(case, targets, *, bare=True, gravity=False):
     return np.array(out)
 
 
-def solve(job, *, max_iter=40):
+def solve(job, *, max_iter=40, validate_trial=None, steps=None):
+    """Fit the targets. ``steps`` maps a path to a rounding step applied to the answer."""
     check(job)
     case, targets = job["case"], job["targets"]
     bare = job.get("bare", True)
@@ -113,7 +114,10 @@ def solve(job, *, max_iter=40):
     pull = 1e-3
 
     def design(u):
-        return apply(case, {p: float(v) for p, v in zip(paths, lo + span * u)})
+        trial = apply(case, {p: float(v) for p, v in zip(paths, lo + span * u)})
+        if validate_trial is not None:
+            validate_trial(trial)
+        return trial
 
     def residual(u):
         try:
@@ -172,6 +176,17 @@ def solve(job, *, max_iter=40):
         sv = np.linalg.svd(last_J[: len(targets)], compute_uv=False)
         unique = bool(len(sv) == len(u) and sv[-1] > 1e-3 * sv[0])
     values = lo + span * u
+    if steps:
+        values = np.array([
+            min(max(round(round(v / steps[p]) * steps[p], 9), a), b) if p in steps else v
+            for p, v, a, b in zip(paths, values, lo, hi)
+        ])
+        rounded = (values - lo) / span
+        rr, rg = residual(rounded)
+        if rr is not None:
+            u, got = rounded, rg
+        else:
+            values = lo + span * u
     result = design(u)
     reached = bool(np.all(np.abs(got - want) <= tols))
     return dict(

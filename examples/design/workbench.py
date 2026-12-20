@@ -23,6 +23,7 @@ from openrod.motion import pose_driver
 from openrod.design import cast, evaluate, build, tip_bend
 from openrod.manufacturing import plan, roll_layouts
 from openrod.search import scan, write_case
+from openrod.inverse import solve as inverse_solve
 
 HERE = Path(__file__).resolve().parent
 PRESETS = ("lure", "fixed")
@@ -215,6 +216,52 @@ def sweep(body, case):
     ])
 
 
+def inverse(body, case):
+    """Fit chosen mandrel diameters and ply ends to static bend targets."""
+    variables, targets = body["variables"], body["targets"]
+    if not isinstance(variables, dict) or not 1 <= len(variables) <= 8:
+        raise ValueError("请选择 1–8 个可调参数")
+    if not isinstance(targets, list) or not 1 <= len(targets) <= 12:
+        raise ValueError("请填写 1–12 个目标")
+    L = case["design"]["length_mm"]
+    steps = {}
+    for path, bounds in variables.items():
+        bits = path.split(".")
+        if bits[:2] == ["design", "mandrel_mm"] and len(bits) == 3 and bits[2] in ("0", "1"):
+            hi, steps[path] = 150, 0.01
+        elif (len(bits) == 5 and bits[:2] == ["design", "plies"] and bits[3] == "span_mm"
+              and bits[2].isdigit() and int(bits[2]) < len(case["design"]["plies"])
+              and bits[4] in ("0", "1")):
+            hi, steps[path] = L, 1.0
+        else:
+            raise ValueError("工作台只支持反推芯模直径和铺层起止位置")
+        if not isinstance(bounds, list) or len(bounds) != 2:
+            raise ValueError("范围应为两个数字")
+        low = number(bounds[0], 0, hi, "范围下限")
+        number(bounds[1], low, hi, "范围上限")
+    for t in targets:
+        if not isinstance(t, dict):
+            raise ValueError("目标格式不对")
+        if set(t) == {"mass_g"}:
+            number(t["mass_g"], 0.1, 5000, "目标竿重 g")
+            continue
+        if not set(t) <= {"load_g", "x_mm", "drop_mm"}:
+            raise ValueError("目标格式不对")
+        number(t["load_g"], 0.1, 5000, "挂重 g")
+        number(t["drop_mm"], 0.1, L, "下垂 mm")
+        if "x_mm" in t:
+            number(t["x_mm"], 1, L, "位置 mm")
+    gravity = body.get("gravity") is True
+    bare = body.get("bare") is True
+    res = inverse_solve(
+        dict(case=case, variables=variables, targets=targets, bare=bare,
+             gravity=gravity, tol_mm=1.0, tol_g=0.5),
+        validate_trial=validate, steps=steps,
+    )
+    res.pop("case")
+    return res
+
+
 def cast_result(case):
     a, states, drive, path, offsets = cast(case, include_path=True, include_drive=True)
     if not np.isfinite(a).all() or not np.isfinite(states).all() or not np.isfinite(drive).all():
@@ -290,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get_content_type() != "application/json":
             return self.json({"error": "仅接受本机 JSON 请求"}, HTTPStatus.FORBIDDEN)
-        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft"):
+        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft", "/api/inverse"):
             return self.json({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -313,7 +360,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = draft_zip(case)
             else:
                 data = {"/api/static": static, "/api/cast": cast_result,
-                        "/api/sweep": lambda c: sweep(body, c)}[self.path](case)
+                        "/api/sweep": lambda c: sweep(body, c),
+                        "/api/inverse": lambda c: inverse(body, c)}[self.path](case)
                 return self.json(data)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
             return self.json({"error": f"算不了这份设计：{exc}"}, HTTPStatus.UNPROCESSABLE_ENTITY)

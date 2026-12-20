@@ -96,6 +96,7 @@ function edited(scope = "design") {
   }
   drawFinish();
   clearBend();
+  inverseEditor();
   $("seatFit").replaceChildren();
   needsStatic = true;
   clearAnalysis();
@@ -454,7 +455,8 @@ function lock(locked) {
   $("searchinputs").inert = locked;
   $("motion-inputs").inert = locked;
   $("searchout").inert = locked;
-  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
+  $("inverse-area").inert = locked;
+  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","inverse","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
   $("calculate").textContent = locked ? "处理中…" : "计算竿体";
 }
 async function run(label, fn) {
@@ -851,7 +853,7 @@ async function load(mode, imported, {reset = false, restore = true, job} = {}) {
     baseline = baselines.get(mode);
     for (const k of ["lure","fixed"]) $(k).setAttribute("aria-pressed",String(k===mode));
     clearAnalysis();
-    remember(); updateProject(); editor(true); searchEditor();
+    remember(); updateProject(); editor(true); searchEditor(); inverseEditor();
     if (solved) {
       showStatic(solved);
       status(imported ? "已导入并重新计算。"+(importedFilters?"已恢复筛选条件。":"旧文件无筛选条件，已使用模板设置。") : saved ? "已恢复这支竿的草稿。" : "模板已计算，先改一个参数试试看。");
@@ -1097,6 +1099,108 @@ $("file").onchange=async ()=>{
     await load(next.motion.mode,next,{job});
   }catch(e){status(e.message,"error");}
 };
+// 反推设计：从静载下垂目标反推芯模直径和铺层起止位置
+function inverseVariables() {
+  if (!current) return [];
+  const d=current.design, L=d.length_mm, out=[];
+  const [root,tip]=d.mandrel_mm;
+  out.push(["design.mandrel_mm.0","芯模根径 mm",root,+(root*.8).toFixed(2),+(Math.min(150,root*1.2)).toFixed(2),true]);
+  out.push(["design.mandrel_mm.1","芯模梢径 mm",tip,+(tip*.8).toFixed(2),+(tip*1.2).toFixed(2),true]);
+  d.plies.forEach((ply,i)=>{
+    const name="第 "+(i+1)+" 层"+(ply.role?"（"+ply.role+"）":"");
+    const [a,b]=ply.span_mm;
+    if (a>0) out.push(["design.plies."+i+".span_mm.0",name+"起点 mm",a,0,L,false]);
+    if (b<L) out.push(["design.plies."+i+".span_mm.1",name+"终点 mm",b,0,L,false]);
+  });
+  return out;
+}
+let inverseFields=[];
+function inverseEditor() {
+  const host=$("inv-vars");
+  host.replaceChildren();
+  const make=()=>{
+    const t=document.createElement("table"); t.className="invvars";
+    const tr=t.createTHead().insertRow();
+    for (const h of ["参数","下限","上限"]) tr.append(el("th",h));
+    return t;
+  };
+  const main=make(), more=make();
+  const fold=document.createElement("details");
+  fold.append(el("summary","更多：铺层起止位置"),more);
+  inverseFields=inverseVariables().map(([path,label,value,lo,hi,on])=>{
+    const row=(path.includes("plies")?more:main).insertRow();
+    const box=document.createElement("input"); box.type="checkbox"; box.checked=on;
+    const name=el("label"); name.append(box," "+label,el("small","（当前 "+value+"）"));
+    row.insertCell().append(name);
+    const inputs=[lo,hi].map((v,k)=>{
+      const input=document.createElement("input");
+      input.type="number"; input.step="any"; input.value=v;
+      input.setAttribute("aria-label",label+(k?"上限":"下限"));
+      row.insertCell().append(input);
+      return input;
+    });
+    return [path,label,box,...inputs];
+  });
+  host.append(main);
+  if (more.rows.length>1) host.append(fold);
+  $("inverseout").replaceChildren();
+  $("inverseempty").hidden=false;
+}
+function buildInverse() {
+  const targets=[];
+  const lines=$("inv-targets").value.split(/\n/).map(v=>v.trim()).filter(Boolean);
+  for (const [i,line] of lines.entries()) {
+    const f=line.split(/[,，\t]/).map(v=>v.trim());
+    const load=Number(f[0]), drop=Number(f[2]);
+    if (f.length!==3 || !f[0] || !f[2] || !(load>0) || !(drop>0) || (f[1] && !(Number(f[1])>0)))
+      throw new Error("请检查目标第 "+(i+1)+" 行：挂重, 位置(可空), 下垂。");
+    const t={load_g:load,drop_mm:drop};
+    if (f[1]) t.x_mm=Number(f[1]);
+    targets.push(t);
+  }
+  if ($("inv-mass").value!=="") {
+    if (!$("inv-mass").validity.valid) throw new Error("目标竿重需填写有效数字。");
+    targets.push({mass_g:$("inv-mass").valueAsNumber});
+  }
+  if (!targets.length) throw new Error("请至少填写一行下垂目标或目标竿重。");
+  const variables={};
+  for (const [path,label,box,low,high] of inverseFields) {
+    if (!box.checked) continue;
+    const a=low.valueAsNumber, b=high.valueAsNumber;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a>=b) throw new Error(label+"的范围不对：下限要小于上限。");
+    variables[path]=[a,b];
+  }
+  if (!Object.keys(variables).length) throw new Error("请至少勾选一个可调参数。");
+  return {case:current,variables,targets,bare:$("inv-specimen").value==="bare",gravity:$("inv-gravity").checked};
+}
+function showInverse(res, labels) {
+  const host=$("inverseout");
+  host.replaceChildren();
+  $("inverseempty").hidden=true;
+  const head=res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g）。"
+                         : "没能完全凑到，下面是范围内最接近的设计。";
+  host.append(el("p",head));
+  if (res.unique===false) host.append(el("p","注意：这几个目标还不足以唯一确定所有勾选的参数，别的组合也能满足。想要更确定的答案，可以多加一个挂重或位置，或者加上竿重。","helper"));
+  if (res.at_bound.length) host.append(el("p","碰到范围边界的参数："+res.at_bound.map(p=>labels[p]||p).join("、")+"。放宽范围也许能更接近目标。","helper"));
+  const rows=res.targets.map((t,i)=>"mass_g" in t
+    ? ["竿重","—",t.mass_g+" g",res.start[i].toFixed(1)+" g",t.predicted.toFixed(1)+" g"]
+    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",res.start[i].toFixed(1)+" mm",t.predicted.toFixed(1)+" mm"]);
+  const t1=el("div"); host.append(t1);
+  table(t1,["挂重","位置 mm","目标","当前设计","反推设计"],rows);
+  const changes=Object.entries(res.changes).map(([p,v])=>{
+    const from=p.split(".").reduce((o,k)=>o?.[k],current);
+    return [labels[p]||p, from, v];
+  });
+  const t2=el("div"); host.append(t2);
+  table(t2,["参数","当前","反推"],changes);
+  host.append(button("采用这个设计",()=>applyChanges(res.changes,"反推设计")));
+}
+$("inverse").onclick=()=>current&&run("正在反推设计…",async live=>{
+  const job=buildInverse();
+  const labels=Object.fromEntries(inverseFields.map(([p,l])=>[p,l]));
+  const res=await get("/api/inverse",job);
+  if(live()){showInverse(res,labels);status(res.reached?"反推完成。":"反推完成，但没能完全满足目标。");}
+});
 showPage(location.hash.slice(1),false);
 const finishDefaults = {hoodMode:"manual",hoodBore:18.2,boreTol:0.05,shaftOD:18,shaftTol:0.05,hoodDensity:2.7,paint:"#25443f",trim:"#bc743e",grip:"cork",gripMass:0,hoodMass:0,gripDiameter:23,gripLength:135,hoodLength:28,hoodDiameter:23};
 function loadFinish() {

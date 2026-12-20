@@ -150,6 +150,27 @@
           <div id="searchout"></div>
         </section>
       </div>
+      <div class="workspace" id="inverse-area">
+        <section class="panel editor" aria-label="反推条件">
+          <div class="panel-heading"><div><p class="eyebrow">按手感反推</p><h2>想要它怎么弯</h2></div></div>
+          <p class="helper">竿底水平夹住，竿尖挂重物。写下你想要的下垂量，程序会调整勾选的参数去凑。用的是大挠度静载模型，和第 01 页的静载试验一样。</p>
+          <label>试件<select id="inv-specimen"><option value="bare">裸胚</option><option value="assembled">成品</option></select></label>
+          <label class="checkline"><input id="inv-gravity" type="checkbox"> 计入所选试件自重</label>
+          <label for="inv-targets">目标：每行三个数，用逗号分隔</label>
+          <p class="helper">挂重 g，位置 mm，下垂 mm。位置是沿竿身距竿底的距离，留空表示竿尖。下垂相对水平线量，向下为正。</p>
+          <textarea id="inv-targets" rows="4" maxlength="2000" placeholder="100, , 380&#10;300, , 790&#10;300, 1000, 154"></textarea>
+          <label>目标竿重 g（可留空）<input id="inv-mass" type="number" min="0.1" max="5000" step="any"></label>
+          <h3>可以调整的参数</h3>
+          <p class="helper">勾选允许改动的参数，并给出范围。目标比参数少时，可能有好几种设计都满足，程序会选离当前设计最近的那个。</p>
+          <div id="inv-vars"></div>
+          <div class="runbox"><button id="inverse" class="primary">开始反推</button></div>
+        </section>
+        <section class="panel output">
+          <div class="panel-heading"><div><p class="eyebrow">反推结果</p><h2>凑出来的设计</h2></div></div>
+          <div id="inverseempty" class="empty"><strong>还没有结果</strong><p>填好目标，点「开始反推」。</p></div>
+          <div id="inverseout"></div>
+        </section>
+      </div>
       <div class="nextrow"><a class="action-link" href="#export-files">下一页：保存和导出 <span aria-hidden="true">→</span></a></div>
     </section>
     <section id="export-files" class="page" aria-labelledby="export-title" hidden>
