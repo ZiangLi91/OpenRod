@@ -147,6 +147,22 @@ def cast(case, *, include_path=False, include_drive=False):
         ids = np.r_[0, 3 * np.searchsorted(x, guides), beam.N]
     else:
         ids = np.array([beam.N - 3, beam.N])
+    # 导环高度：catalog 里配件的 ring_height_mm 是导环中心到竿轴的距离（可选，缺省 0）。
+    # motion.guide_side 为 below（纺车竿，导环在竿下方，默认）或 above（枪柄竿，导环在上方）。
+    side = p.get("guide_side", "below")
+    if side not in ("below", "above"):
+        raise ValueError("guide_side must be below or above")
+    sign = -1.0 if side == "below" else 1.0
+    height = {}
+    for a in parts:
+        if a["kind"] in ("guide", "tip"):
+            h = case["catalog"]["parts"][a["part"]].get("ring_height_mm", 0)
+            if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
+                raise ValueError("ring_height_mm must be a non-negative number")
+            height[a["x_mm"]] = h
+    offsets = None
+    if mode == "lure" and any(height.values()):
+        offsets = np.r_[0.0, [sign * height[g] / 1000 for g in guides], 0.0]
     T = p["stroke_s"]
     stroke = np.deg2rad(p["stroke_deg"])
 
@@ -161,6 +177,10 @@ def cast(case, *, include_path=False, include_drive=False):
         )
 
     rest = p["drop_m"] + (x[-1] / 1000 if mode == "lure" else 0)
+    if offsets is not None:
+        # 有导环高度时，竿内那段线是折线，比竿长略长；原长按竖直初态的实际路径算，避免初始额外拉伸
+        pts = np.column_stack([-offsets[:-1], np.r_[0.0, guides] / 1000])
+        rest = p["drop_m"] + np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()
     # 鱼线二选一：line_EA_N（拉伸刚度 EA，N，随放线变软）或 line_N_m（常刚度 N/m）
     line_EA = p.get("line_EA_N")
     if line_EA is not None:
@@ -199,6 +219,7 @@ def cast(case, *, include_path=False, include_drive=False):
         end=p["end_s"],
         include_drive=include_drive,
         line_EA=line_EA,
+        guide_offsets=offsets,
     )
     if include_path:
         return (*result, ids[:-1] // 3)

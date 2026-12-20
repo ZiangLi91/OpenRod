@@ -133,32 +133,57 @@ class Beam:
         return F, self.assemble(K), 0.5 * (strain * S).sum(), strain[:, 2]
 
 
-def cable(q, ids, rest, k, axial=None):
+def cable(q, ids, rest, k, axial=None, offsets=None):
     """Line potential k/2 * positive_part(path_length - rest - payout)^2.
 
     With axial = EA (N) the stiffness follows the free line length L = rest + payout:
     U = EA/(2L) * positive_part(path_length - L)^2, differentiated in full,
     including the payout dependence of EA/L. k is then ignored.
+
+    offsets (m, one per point, optional) move a guide off the beam axis along the
+    section normal v = (-sin theta, cos theta) of its node, so line tension also
+    loads the node rotation. Only beam nodes (ids[i] + 2 is a rotation) may have
+    a nonzero offset.
     """
     # 鱼线（无质量弹性线）的势能：k/2 * max(0, 路径长度 - 原长 - 放出量)^2
     # 即线只能受拉不能受压（松弛时势能为 0）。
     #
     # 参数：
     #   q：全局自由度向量（末尾元素 q[-1] 是线盘放出量 s）。
-    #   ids：鱼线经过的导环节点自由度编号（每两个连续编号表示一个点的 x,y）。
+    #   ids：鱼线经过的点的自由度编号（每个编号 i 指向该点的 x、y：q[i]、q[i+1]）。
     #   rest：鱼线原长（m）。
     #   k：鱼线刚度（N/m），axial 为空时使用，全程不变。
     #   axial：鱼线拉伸刚度 EA（N）。给出时刚度 = EA / 当前自由线长，放线越长线越软。
+    #   offsets：每个点离竿轴的距离（m，沿截面法向 v，可正可负），即导环高度。
+    #            导环点 = 节点位置 + d·v(θ)，所以线张力还会对节点产生力矩。
     #
     # 返回：
     #   g：势能对 q 的梯度（广义力），长度 len(q)。
     #   H：势能对 q 的 Hessian（切线刚度），形状 (len(q), len(q))。
     #   U：鱼线弹性势能（J）。
     #   ten：鱼线张力（N）。
-    P = q[ids[:, None] + np.arange(2)]
-    # 相邻导环之间的位移差
+    n_pts = len(ids)
+    off = np.zeros(n_pts) if offsets is None else np.asarray(offsets, float)
+    if off.shape != (n_pts,) or not np.isfinite(off).all():
+        raise ValueError("offsets must give one finite value per line point")
+    P = q[ids[:, None] + np.arange(2)].copy()
+    # J：各点坐标对全局自由度的雅可比矩阵（2·点数 × 自由度数）
+    J = np.zeros((2 * n_pts, len(q)))
+    J[2 * np.arange(n_pts), ids] = 1
+    J[2 * np.arange(n_pts) + 1, ids + 1] = 1
+    turned = np.flatnonzero(off)
+    # 饵点（编号 len(q)-3）后面跟的是放线量，不是转角，不能偏置
+    if np.any(ids[turned] >= len(q) - 3):
+        raise ValueError("only beam nodes can carry a guide offset")
+    th = q[ids[turned] + 2]
+    ut = np.stack([np.cos(th), np.sin(th)], 1)
+    vt = np.stack([-np.sin(th), np.cos(th)], 1)
+    P[turned] += off[turned, None] * vt
+    # ∂(d·v)/∂θ = -d·u
+    J[2 * turned, ids[turned] + 2] = -off[turned] * ut[:, 0]
+    J[2 * turned + 1, ids[turned] + 2] = -off[turned] * ut[:, 1]
+    # 相邻点之间的位移差和各段长度
     d = np.diff(P, axis=0)
-    # 各段长度
     l = np.linalg.norm(d, axis=1)
     if min(l) < 1e-9:
         raise ValueError("coincident guides")
@@ -171,20 +196,25 @@ def cable(q, ids, rest, k, axial=None):
         return g, H, 0.0, 0.0
     # 各段单位方向向量
     u = d / l[:, None]
+    # 路径长度对各点坐标的梯度：每段对两端点分别贡献 ∓u
+    gP = np.zeros((n_pts, 2))
+    gP[:-1] -= u
+    gP[1:] += u
+    g = J.T @ gP.ravel()
     # 势能对放出量 s 的梯度为 -k*e（放出越多，伸长越小）
     g[-1] = -1
-    # 势能对各导环位置的梯度：每段对两端点分别贡献 ±u
-    for idx, sign in [(ids[:-1], -1), (ids[1:], 1)]:
-        g[idx] += sign * u[:, 0]
-        g[idx + 1] += sign * u[:, 1]
-    # 每段的几何 Hessian：D = (I - u u^T) / l
-    # 这是线段长度对端点坐标的二阶导数（几何非线性项）
+    # 每段的几何 Hessian：D = (I - u u^T) / l，按段两端点组装成点坐标的 Hessian
     D = (np.eye(2) - u[:, :, None] * u[:, None, :]) / l[:, None, None]
-    # 把各段的 D 组装到全局 Hessian 的对应位置（含符号）
-    for a, b, s in [(0, 0, 1), (1, 1, 1), (0, 1, -1), (1, 0, -1)]:
-        i = ids[a : a + len(l), None] + np.arange(2)
-        j = ids[b : b + len(l), None] + np.arange(2)
-        H[i[:, :, None], j[:, None, :]] += s * D
+    HP = np.zeros((2 * n_pts, 2 * n_pts))
+    for i in range(len(l)):
+        a, b = slice(2 * i, 2 * i + 2), slice(2 * i + 2, 2 * i + 4)
+        HP[a, a] += D[i]
+        HP[b, b] += D[i]
+        HP[a, b] -= D[i]
+        HP[b, a] -= D[i]
+    H = J.T @ HP @ J
+    # 导环偏置的二阶项：∂²(d·v)/∂θ² = -d·v
+    H[ids[turned] + 2, ids[turned] + 2] += np.einsum("ij,ij->i", gP[turned], -off[turned, None] * vt)
     if axial is None:
         # 梯度 = k*e*g，Hessian = k*(e*H + g g^T)，势能 = k/2*e^2，张力 = k*e
         return k * e * g, k * (e * H + np.outer(g, g)), 0.5 * k * e**2, k * e
@@ -313,7 +343,7 @@ def simulate(
     dt=0.00025,
     end=0.6,
     alpha=0.15,
-    *, include_drive=False, line_EA=None,
+    *, include_drive=False, line_EA=None, guide_offsets=None,
 ):
     """用 HHT-alpha 时间积分模拟鱼竿-鱼线-载荷系统。
 
@@ -332,6 +362,7 @@ def simulate(
         alpha：HHT-alpha 参数（正号约定，alpha=0 退化为 Newmark）。
         include_drive：是否额外返回驱动端反力等数据。
         line_EA：鱼线拉伸刚度 EA（N）。给出时鱼线刚度随放线长度变化，此时 k 不再使用。
+        guide_offsets：每个线点离竿轴的距离（m，沿截面法向 v），即导环高度；缺省全为 0。
 
     返回：
         rows：时间历程数组，每行含时间、杆端位置、载荷位置、载荷速度、
@@ -366,14 +397,20 @@ def simulate(
     if line_EA is not None and (isinstance(line_EA, bool) or not np.isfinite(line_EA) or line_EA <= 0):
         raise ValueError("line EA must be positive and finite")
     k0 = k if line_EA is None else line_EA / rest
-    q[-2] = L - (rest - (L if ids[0] == 0 else 0)) - m * 9.81 / k0
+    # 竖直竿上各线点的位置（含导环偏置；θ = π/2 时法向 v = (-1, 0)），
+    # 竿内那段线长 inside，饵挂在最后一个线点（梢环）正下方
+    off = np.zeros(len(ids)) if guide_offsets is None else np.asarray(guide_offsets, float)
+    pts = q[ids[:-1, None] + np.arange(2)] + off[:-1, None] * np.array([-1.0, 0.0])
+    inside = np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()
+    q[-3] = pts[-1, 0]
+    q[-2] = pts[-1, 1] - (rest - inside) - m * 9.81 / k0
     v = q * 0
     acc = q * 0
 
     def forces(z):
         """计算当前状态 z 下的总内力、切线刚度、总势能、张力和曲率。"""
         # 鱼线贡献
-        f, H, U, ten = cable(z, ids, rest, k, line_EA)
+        f, H, U, ten = cable(z, ids, rest, k, line_EA, guide_offsets)
         # 梁贡献
         F, K, E, curv = beam.response(z[:N])
         f[:N] += F
