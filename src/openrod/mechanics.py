@@ -454,28 +454,27 @@ def simulate(
     rows = []
     states = []
     drive = []
-    work = loss = power = last = vis_last = 0.0
     damped = rod_damping_s is not None and np.any(np.asarray(rod_damping_s) != 0)
     if damped and (not np.isfinite(rod_damping_s).all() or np.any(np.asarray(rod_damping_s) < 0)):
         raise ValueError("rod damping must be finite and non-negative")
-    old = np.zeros_like(q)
-    for i in range(round(end / dt) + 1):
-        t = i * dt
-        # 自由自由度切片：解锁前线盘自由度被约束（排除 -1），解锁后放开
-        free = slice(3, None if unlock_step is not None and i > unlock_step else -1)
-        if i:
+    def solve(q, v, acc, old, t, h, free, static):
+        """One HHT step of length h ending at time t (static: initial equilibrium)."""
+        if not static:
             # Newmark/HHT 预测步：由当前 q, v, acc 预测下一步 q 和 v
-            pred = q + dt * v + dt**2 * (0.5 - beta) * acc
-            vp = v + dt * (1 - gamma) * acc
+            pred = q + h * v + h**2 * (0.5 - beta) * acc
+            vp = v + h * (1 - gamma) * acc
             q = pred.copy()
+        else:
+            q, v, acc = q.copy(), v.copy(), acc.copy()
         # 握把（前 3 个自由度）按给定运动函数强制赋值
         q[:3], vg, ag = grip(t)
+        pv = 0.0
         # Newton-Raphson 迭代求解非线性方程
         for _ in range(24):
-            if i:
+            if not static:
                 # 由 q 反算加速度和速度（Newmark 关系）
-                acc = (q - pred) / (beta * dt**2)
-                v = vp + dt * gamma * acc
+                acc = (q - pred) / (beta * h**2)
+                v = vp + h * gamma * acc
                 v[:3], acc[:3] = vg, ag
             # 计算当前内力、切线刚度、势能、张力、曲率
             f, H, U, ten, curv = forces(q)
@@ -486,13 +485,13 @@ def simulate(
                 Fv, Cv, pv = beam.viscous(q[:N], v[:N], rod_damping_s)
                 f[:N] += Fv
             # 残差 R = M*acc + (1-alpha)*f + alpha*old_f（HHT 加权）
-            R = M @ acc + ((1 - alpha) * f + alpha * old if i else f)
-            if i:
+            R = M @ acc + (f if static else (1 - alpha) * f + alpha * old)
+            if not static:
                 # 切线刚度加上阻尼项和惯性项（HHT 有效刚度）
-                H[-1, -1] += gamma * brake / (dt * beta)
+                H[-1, -1] += gamma * brake / (h * beta)
                 if damped:
-                    H[:N, :N] += gamma / (dt * beta) * Cv
-                H = (1 - alpha) * H + M / (dt**2 * beta)
+                    H[:N, :N] += gamma / (h * beta) * Cv
+                H = (1 - alpha) * H + M / (h**2 * beta)
             # 收敛判据：每个自由自由度的残差 ≤ 1e-7（N 或 N·m）。
             # 网格很细时刚度很大，浮点舍入误差本身就可能超过 1e-7，所以逐行
             # 估计舍入误差：8 × 机器精度 × Σ_j |K_eff[i, j]| × max(|q_j|, 1)，
@@ -500,27 +499,58 @@ def simulate(
             Rf = R[free]
             roundoff = 8 * eps * (np.abs(H[free, :]) @ np.maximum(np.abs(q), 1.0))
             if np.all(np.abs(Rf) <= np.maximum(1e-7, roundoff)):
-                break
+                return q, v, acc, f, U, ten, curv, pv, vg
             # 求解线性方程并更新 q
             q[free] -= np.linalg.solve(H[free, free], R[free])
-        else:
-            raise ArithmeticError((i, t, np.max(abs(R[free]))))
+        raise ArithmeticError((t, np.max(abs(R[free]))))
+
+    acc_log = dict(work=0.0, loss=0.0, power=0.0, last=0.0, vis=0.0)
+
+    def tally(acc_now, f, v, vg, pv, h):
+        """Trapezoidal input work and dissipation over a (sub)step of length h."""
+        reaction = (M @ acc_now + f)[:3]
+        p = reaction @ vg
+        if h:
+            acc_log["work"] += h * (acc_log["power"] + p) / 2
+            acc_log["loss"] += h * brake * (acc_log["last"] ** 2 + v[-1] ** 2) / 2
+            acc_log["loss"] += h * (acc_log["vis"] + pv) / 2
+        acc_log.update(power=p, last=v[-1], vis=pv)
+        return reaction, p
+
+    def advance(state, t0, h, free, depth):
+        """Step from t0 to t0 + h; if Newton fails, retry as two half steps (up to 1/16 dt)."""
+        q, v, acc, old = state
+        try:
+            q, v, acc, f, U, ten, curv, pv, vg = solve(q, v, acc, old, t0 + h, h, free, False)
+        except (ArithmeticError, np.linalg.LinAlgError):
+            if depth >= 4:
+                raise
+            mid = advance(state, t0, h / 2, free, depth + 1)
+            return advance(mid[:4], t0 + h / 2, h / 2, free, depth + 1)
+        reaction, p = tally(acc, f, v, vg, pv, h)
+        return q, v, acc, f.copy(), f, U, ten, curv, reaction, p, vg
+
+    state = (q, v, acc, np.zeros_like(q))
+    for i in range(round(end / dt) + 1):
+        t = i * dt
+        # 自由自由度切片：解锁前线盘自由度被约束（排除 -1），解锁后放开
+        free = slice(3, None if unlock_step is not None and i > unlock_step else -1)
+        try:
+            if i:
+                # 牛顿迭代不收敛时自动把这一步拆成两半再算（最多拆到 1/16 步长），结果仍只在整步时刻输出
+                q, v, acc, old, f, U, ten, curv, reaction, p, vg = advance(state, t - dt, dt, free, 0)
+            else:
+                q, v, acc, f, U, ten, curv, pv, vg = solve(*state, t, dt, free, True)
+                reaction, p = tally(acc, f, v, vg, pv, 0.0)
+                old = f.copy()
+        except (ArithmeticError, np.linalg.LinAlgError) as err:
+            raise ArithmeticError((i, t, str(err))) from err
         # 解锁瞬间：线盘初始加速度取线对放线自由度的广义力（与之后积分用的方程一致；
         # 常刚度时等于张力，变刚度时为 T + T²/(2EA)）。此刻线杯速度为 0，没有制动力。
         if i == unlock_step:
             acc[-1] = -f[-1] / spool_mass
-        old = f.copy()
-        vis = pv if damped else 0.0
-        # Instantaneous applied load at the prescribed butt, including inertia.
-        # 握把处瞬时反力（含惯性项），用于计算输入功率
-        reaction = (M @ acc + f)[:3]
-        p = reaction @ vg
-        if i:
-            # 梯形积分累计输入功和刹车耗散
-            work += dt * (power + p) / 2
-            loss += dt * brake * (last**2 + v[-1] ** 2) / 2
-            loss += dt * (vis_last + vis) / 2
-        power, last, vis_last = p, v[-1], vis
+        state = (q, v, acc, old)
+        work, loss = acc_log["work"], acc_log["loss"]
         # 总能量 = 势能 + 动能
         energy = U + 0.5 * v @ M @ v
         if not i:

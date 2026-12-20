@@ -162,5 +162,20 @@ class FineMesh(unittest.TestCase):
                 cast(case)
 
 
+
+class StepSplitting(unittest.TestCase):
+    def test_hard_whip_with_coarse_step_completes(self):
+        # 回归：台钓模板 10 g 坠、0.25 s 内挥 60°、步长 0.5 ms，线绷紧瞬间牛顿迭代发散。
+        # 现在不收敛的步会自动对半拆小重算，结果仍按整步输出
+        job = json.loads((ROOT / "examples/design/fixed.json").read_text())
+        case = copy.deepcopy(job["case"])
+        case["motion"].update(payload_g=10, stroke_deg=60, stroke_s=0.25, dt_s=0.0005)
+        rows = cast(case)[0]
+        self.assertEqual(len(rows), round(case["motion"]["end_s"] / 0.0005) + 1)
+        self.assertTrue(np.isfinite(rows).all())
+        np.testing.assert_allclose(np.diff(rows[:, 0]), 0.0005, rtol=1e-9)
+        self.assertLess(abs(rows[:, -1]).max() / abs(rows[:, 9]).max(), 0.1)
+
+
 if __name__ == "__main__":
     unittest.main()
