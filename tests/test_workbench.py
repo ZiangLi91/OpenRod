@@ -21,6 +21,184 @@ class WorkbenchTest(unittest.TestCase):
     def setUp(self):
         self.case = deepcopy(workbench.preset("lure")["case"])
 
+    def test_replay_matches_integrator(self):
+        import numpy as np
+        from openrod.design import cast
+        for mode in ("lure", "fixed"):
+            case = workbench.preset(mode)["case"]
+            result = workbench.cast_result(case)
+            trace = np.array(result["trace"])
+            rods = np.array(result["rods"])
+            full, states = cast(case)
+            ids = np.searchsorted(full[:,0], trace[:,0])
+            self.assertEqual((ids[0], ids[-1]), (0, len(full)-1))
+            np.testing.assert_array_equal(trace, full[ids,:9])
+            drive = np.array(result["drive"])
+            np.testing.assert_array_equal(ids, result["frame_steps"])
+            np.testing.assert_array_equal(drive[:,0], full[:,0])
+            np.testing.assert_array_equal(drive[:,5], full[:,9])
+            expected_weight = (evaluate(case)[0]["mass_g"]+case["motion"]["payload_g"])*.00981
+            np.testing.assert_allclose(drive[0,1:4], [0,expected_weight,0], atol=2e-6)
+            powers = (drive[:,1:4]*drive[:,6:9]).sum(axis=1)
+            np.testing.assert_allclose(powers,drive[:,4],atol=1e-10)
+            work = np.cumsum((powers[1:]+powers[:-1])*.5*np.diff(drive[:,0]))
+            np.testing.assert_allclose(work,drive[1:,5],atol=1e-10)
+            for j, series in enumerate((np.hypot(drive[:,1],drive[:,2]),
+                                        abs(drive[:,3]),abs(drive[:,4]))):
+                self.assertEqual(ids[result["drive_peaks"][j]], series.argmax())
+            np.testing.assert_array_equal(rods[:,-1,:], trace[:,1:3])
+            np.testing.assert_array_equal(rods, states[ids,:-3].reshape(len(ids),-1,3)[:,:,:2])
+            for column in (5,6,8):
+                self.assertEqual(trace[:,column].max(), full[:,column].max())
+            if mode=="fixed":
+                self.assertEqual(result["path"], [rods.shape[1]-1])
+            else:
+                stations = sorted(x for g in case["design"]["parts"]
+                    if case["catalog"]["parts"][g["id"]]["kind"] in ("guide","tip")
+                    for x in g["positions_mm"])
+                np.testing.assert_array_equal(workbench.build(case)[0][result["path"]], [0]+stations)
+
+    def test_custom_catalog_bom_round_trip(self):
+        import csv
+        from io import StringIO
+        for supplier, sku, brand, model, source in [
+            ("测试供应商,甲", "SKU-测试-001", "虚构品牌，甲", "型号,A", "虚拟资料编号-001"),
+            ('测试供应商"乙"', 'SKU-"测试"-002', '虚构品牌"乙"', '型号"B"', "虚拟资料编号-002"),
+            ("测试供应商（丙） ", "SKU-测试（003） ", "虚构品牌（丙） ", "型号（C） ", "虚拟资料编号（003） "),
+        ]:
+            catalog = self.case["catalog"]
+            catalog["materials"]["cloth1"] = dict(catalog["materials"]["ud150"],
+                supplier=supplier, sku=sku, source=source)
+            seat = catalog["parts"]["part1"] = dict(catalog["parts"]["dps"],
+                brand=brand, model=model, source=source)
+            self.case["design"]["plies"][0]["material"] = "cloth1"
+            self.case["design"]["parts"][0]["id"] = "part1"
+            with ZipFile(BytesIO(workbench.draft_zip(workbench.validate(self.case)))) as z:
+                text = z.read("bom.csv").decode("utf-8-sig")
+                entries = [(r["supplier"], r["item"], r["source"])
+                           for r in csv.DictReader(StringIO(text))]
+                self.assertIn((supplier, sku, source), entries)
+                self.assertIn((brand, model+" "+seat["size"], source), entries)
+
+    def test_local_reinforcement(self):
+        import numpy as np
+        from openrod.design import build, tip_bend
+        seat = self.case["catalog"]["parts"]["dps"]
+        seat.update(toward_butt_mm=45, toward_tip_mm=55, extra_EI_Nm2=10)
+        with self.assertRaisesRegex(ValueError, "依据"):
+            workbench.validate(self.case)
+        seat["EI_basis"] = "synthetic test"
+        workbench.validate(self.case)
+        x, beam, rows, _ = build(self.case)
+        xb, bare, rb, _ = build(self.case, bare=True)
+        np.testing.assert_array_equal(x, xb)
+        self.assertIn(155, x)
+        self.assertIn(255, x)
+        expected = np.where((x[:-1]>=155) & (x[1:]<=255), 10, 0)
+        np.testing.assert_allclose((beam.W[:,2]-bare.W[:,2])/beam.h, expected, atol=1e-10)
+        self.assertLess(tip_bend(rows, 1)[-1,1], tip_bend(rb, 1)[-1,1])
+        result = workbench.static(self.case)
+        self.assertLess(result["metrics"]["compliance_mm_N"], result["blank"]["compliance_mm_N"])
+        guide = self.case["catalog"]["parts"]["kl16"]
+        guide.update(toward_butt_mm=620, extra_EI_Nm2=2, EI_basis="synthetic")
+        rows = build(self.case)[2]
+        self.assertEqual(max(r["extra_EI_Nm2"] for r in rows), 12)
+        guide["toward_butt_mm"] = 821
+        with self.assertRaisesRegex(ValueError, "超出"):
+            workbench.validate(self.case)
+
+    def test_bare_blank_identical_grid(self):
+        import numpy as np
+        from openrod.design import build, tip_bend
+        x, assembled, sections, parts = build(self.case)
+        xb, bare, blank_sections, empty = build(self.case, bare=True)
+        np.testing.assert_array_equal(x, xb)
+        self.assertEqual(empty, [])
+        result = workbench.static(self.case)
+        self.assertAlmostEqual(result["metrics"]["mass_g"] - result["blank"]["mass_g"],
+                               sum(p["mass_g"] for p in parts))
+        np.testing.assert_array_equal(tip_bend(sections, 1), tip_bend(blank_sections, 1))
+        def sag(beam):
+            return tip_bend(sections, 0, beam.M[1::3,1::3].sum(axis=1))[-1,1]
+        self.assertGreater(sag(assembled), sag(bare))
+
+    def test_sleeve_tolerances_and_mass(self):
+        import math
+        import xml.etree.ElementTree as ET
+        from openrod.assembly import accessories
+        base = evaluate(self.case)[0]["mass_g"]
+        f = self.case["finish"] = dict(grip="none", gripLength=0, hoodLength=30,
+            hoodDiameter=22, hoodMode="density", hoodMass=100, hoodDensity=2.7,
+            hoodBore=18.2, shaftOD=18, boreTol=.05, shaftTol=.05,
+            paint="#112233", trim="#abcdef")
+        row = accessories(workbench.validate(self.case))[0]
+        self.assertAlmostEqual(row["min_wall_mm"], 1.875)
+        self.assertAlmostEqual(row["min_gap_mm"], .1)
+        self.assertAlmostEqual(row["max_gap_mm"], .3)
+        mass = math.pi*(11**2-9.1**2)*30*.0027
+        self.assertAlmostEqual(evaluate(self.case)[0]["mass_g"], base+mass)
+        with ZipFile(BytesIO(workbench.draft_zip(self.case))) as z:
+            svg = ET.fromstring(z.read("accessories.svg"))
+            self.assertEqual([float(r.get("r")) for r in svg.findall(".//{*}circle")], [11, 9.1])
+        f["hoodMode"] = "smooth"
+        self.assertAlmostEqual(evaluate(self.case)[0]["mass_g"], base+100)
+        f["shaftTol"] = .15
+        with self.assertRaisesRegex(ValueError, "间隙"):
+            evaluate(self.case)
+        f["hoodBore"] = 21.95
+        with self.assertRaisesRegex(ValueError, "壁厚"):
+            evaluate(self.case)
+
+    def test_seat_span_and_mass(self):
+        from openrod.assembly import accessories
+        spec = self.case["catalog"]["parts"]["dps"]
+        old = evaluate(self.case)[0]
+        spec.update(seat_length_mm=120, seat_od_mm=21)
+        result = workbench.static(self.case)
+        seat = result["parts"][0]
+        self.assertEqual((seat["seat_start_mm"],seat["seat_end_mm"]),(140,260))
+        self.assertGreater(seat["max_blank_od_mm"], seat["blank_od_mm"])
+        self.assertLess(seat["min_radial_gap_mm"], seat["radial_gap_mm"])
+        new = result["metrics"]
+        self.assertAlmostEqual(old["cg_mm"],new["cg_mm"])
+        self.assertAlmostEqual(new["swing_kg_m2"] - old["swing_kg_m2"],
+                               spec["mass_g"]*(120**2-100**2)/12e9, places=12)
+        self.case["finish"] = dict(hoodLength=30,hoodDiameter=23)
+        self.assertEqual(accessories(self.case)[0]["start_mm"],260)
+        spec["bore_mm"] = (seat["blank_od_mm"]+seat["max_blank_od_mm"])/2
+        with self.assertRaisesRegex(ValueError, "bore"):
+            evaluate(self.case)
+        spec["seat_length_mm"] = 410
+        with self.assertRaisesRegex(ValueError, "轮座超出"):
+            evaluate(self.case)
+
+    def test_installed_accessories(self):
+        import xml.etree.ElementTree as ET
+        base = evaluate(self.case)[0]
+        self.case["finish"] = dict(grip="eva", gripLength=123, gripDiameter=25,
+                                   gripMass=12, hoodLength=37, hoodDiameter=22,
+                                   hoodMass=3, paint="#112233", trim="#abcdef")
+        after = evaluate(workbench.validate(self.case))[0]
+        self.assertAlmostEqual(after["mass_g"], base["mass_g"] + 15)
+        self.assertAlmostEqual(after["mass_g"]*after["cg_mm"],
+                               base["mass_g"]*base["cg_mm"] + 12*61.5 + 3*268.5)
+        pivot = self.case["balance_pivot_mm"]
+        inertia = sum(m*((center-pivot)**2 + length**2/12) for m, center, length
+                      in [(12, 61.5, 123), (3, 268.5, 37)]) / 1e9
+        self.assertAlmostEqual(after["swing_kg_m2"]-base["swing_kg_m2"], inertia, places=12)
+        self.assertLess(after["frequency_hz"], base["frequency_hz"])
+        with ZipFile(BytesIO(workbench.draft_zip(self.case))) as z:
+            import csv
+            hood = list(csv.DictReader(z.read("accessories.csv").decode().splitlines()))[1]
+            self.assertEqual(hood["kind"], "hood")
+            self.assertEqual([float(v) for k,v in hood.items() if k != "kind"], [250,287,37,22,3])
+            svg = ET.fromstring(z.read("accessories.svg"))
+            self.assertEqual([(r.get("width"), r.get("height")) for r in svg.findall(".//{*}rect")],
+                             [("123","25"), ("37","22")])
+        self.case["finish"]["gripLength"] = 180
+        with self.assertRaisesRegex(ValueError, "重叠"):
+            evaluate(self.case)
+
     def test_solver_values_match_direct_evaluation(self):
         for name in workbench.PRESETS:
             case = workbench.preset(name)["case"]
@@ -58,6 +236,34 @@ class WorkbenchTest(unittest.TestCase):
         self.assertEqual(len(result["rows"]), 2)
         self.assertEqual(result["best"]["id"], 1)
         self.assertIn("芯模梢径", result["rows"][1]["error"])
+
+    def test_roll_preview(self):
+        import csv
+        from io import StringIO
+        import numpy as np
+        for mode in ("lure", "fixed"):
+            case = workbench.preset(mode)["case"]
+            result = workbench.static(case)
+            with ZipFile(BytesIO(workbench.draft_zip(case))) as z:
+                bom = csv.DictReader(StringIO(z.read("bom.csv").decode("utf-8-sig")))
+                lengths = [float(row["qty"])*1000 for row in bom if row["unit"]=="roll_m"]
+            self.assertEqual(len(result["rolls"]),len(lengths))
+            orders = []
+            for sheet, length in zip(result["rolls"], lengths):
+                self.assertAlmostEqual(sheet["length_mm"], length, delta=.00051)
+                self.assertLessEqual(sheet["area_m2"]*1e6, sheet["width_mm"]*sheet["length_mm"])
+                total = 0
+                for piece in sheet["pieces"]:
+                    orders.append(piece["order"])
+                    row = result["cuts"][piece["order"]-1]
+                    total += row["prepreg_g"]
+                    xy = np.array([list(map(float,p.split(","))) for p in piece["points"].split()])
+                    lo, hi = xy.min(axis=0), xy.max(axis=0)
+                    np.testing.assert_allclose([lo[0],sheet["width_mm"]-hi[1]],
+                        [row["roll_x_mm"], row["roll_y_mm"]], atol=1e-5)
+                    np.testing.assert_allclose(hi-lo,[row["feed_mm"],row["width_mm"]],atol=1.1e-5)
+                self.assertAlmostEqual(total,sheet["prepreg_g"])
+            self.assertEqual(sorted(orders),list(range(1,len(result["cuts"])+1)))
 
     def test_draft_contains_current_design_and_cuts(self):
         self.case["design"]["mandrel_mm"][0] = 10.5

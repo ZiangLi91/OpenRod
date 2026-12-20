@@ -18,8 +18,10 @@ for _name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
 
 import numpy as np
 
-from openrod.design import cast, evaluate
-from openrod.manufacturing import plan
+from openrod.assembly import reinforcements
+from openrod.motion import pose_driver
+from openrod.design import cast, evaluate, build, tip_bend
+from openrod.manufacturing import plan, roll_layouts
 from openrod.search import scan, write_case
 
 HERE = Path(__file__).resolve().parent
@@ -46,6 +48,29 @@ def number(value, lo, hi, label):
 def validate(case):
     if case["schema"] != 1:
         raise ValueError("不支持的设计版本")
+    if "finish" in case:
+        import re
+        finish = case["finish"]
+        if not isinstance(finish, dict) or finish.get("grip") not in ("none", "wrap", "eva", "cork"):
+            raise ValueError("握把样式无效")
+        for key in ("paint", "trim"):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", finish[key]):
+                raise ValueError("配色无效")
+        if finish.get("hoodMode", "manual") not in ("manual", "smooth", "density"):
+            raise ValueError("轮帽模式无效")
+        if finish.get("hoodMode", "manual") != "manual":
+            for k in ("hoodBore", "shaftOD"):
+                number(finish[k], 1, 50, k)
+            for k in ("shaftTol", "boreTol"):
+                number(finish[k], 0, 2, k)
+            if finish["hoodMode"] == "density":
+                number(finish["hoodDensity"], .01, 30, "轮帽密度")
+        number(finish.get("gripMass", 0), 0, 1000, "后握附加质量")
+        number(finish.get("hoodMass", 0), 0, 1000, "轮帽附加质量")
+        number(finish.get("gripDiameter", 23), 10, 50, "后握外径")
+        number(finish["gripLength"], 0, 1000, "后握长度")
+        number(finish["hoodLength"], 5, 80, "轮帽长度")
+        number(finish["hoodDiameter"], 12, 50, "轮帽外径")
     d, c, p = case["design"], case["catalog"], case["motion"]
     L = number(d["length_mm"], 50, 12000, "竿长")
     mesh = number(case["mesh_mm"], L / 110, L, "网格间距")
@@ -70,6 +95,9 @@ def validate(case):
         number(ply["seam_deg"], 0, 359.999999, f"第 {i} 层接缝角")
         number(ply["lap_mm"], 0, 300, f"第 {i} 层搭接")
         mat = c["materials"][ply["material"]]
+        for key in ("supplier", "sku", "source"):
+            if not isinstance(mat.get(key), str) or not mat[key].strip():
+                raise ValueError("请填写碳布供应商、型号和资料来源")
         for k, lo, hi in (
             ("cured_mm", .001, 10), ("roll_mm", 10, 4000),
             ("fibre_gsm", 1, 3000), ("resin_fraction", 0, .99),
@@ -84,9 +112,19 @@ def validate(case):
         raise ValueError("最多支持 40 个配件安装位置")
     for row in d["parts"]:
         spec = c["parts"][row["id"]]
+        if spec.get("kind") not in ("seat", "guide", "tip", "other"):
+            raise ValueError("配件类别无效")
+        for key in ("brand", "model", "size"):
+            if not isinstance(spec.get(key), str) or not spec[key].strip():
+                raise ValueError("请填写配件品牌、型号和规格")
+        if spec.get("bore_mm") is not None:
+            number(spec["bore_mm"], .01, 200, "安装孔径")
         number(spec["mass_g"], 0, 1000, "配件质量")
         for x in row["positions_mm"]:
             breaks.add(number(x, 0, L, "配件位置"))
+    for a, b, extra in reinforcements(case):
+        number(extra, 0, 1e6, "附加 EI")
+        breaks.update((a, b))
     cuts = sorted(breaks)
     if sum(math.ceil((b - a) / mesh) for a, b in zip(cuts, cuts[1:])) > 140:
         raise ValueError("网格单元过多，请增大间距")
@@ -99,6 +137,8 @@ def validate(case):
         ("end_s", .01, 3),
     ):
         number(p[k], lo, hi, k)
+    if "poses" in p:
+        pose_driver(p)
     if p["end_s"] / p["dt_s"] > 6000:
         raise ValueError("抛投积分步数超过 6000，请缩短时长或检查步长")
     return case
@@ -106,16 +146,21 @@ def validate(case):
 
 def static(case):
     metrics, curve, sections = evaluate(case)
-    cuts, _, parts, _ = plan(case["design"], case["catalog"])
+    cuts, shapes, parts, _ = plan(case["design"], case["catalog"])
     return dict(
-        metrics=metrics, curve=curve.tolist(), parts=parts, cuts=cuts,
-        stiffness=[[s["start_mm"], s["end_mm"], s["EI_Nm2"]] for s in sections],
+        rolls=roll_layouts(case["design"], case["catalog"], cuts, shapes),
+        metrics=metrics, blank=evaluate(case, bare=True)[0], curve=curve.tolist(), parts=parts, cuts=cuts,
+        stiffness=[[s["start_mm"], s["end_mm"], s["EI_Nm2"], s["blank_EI_Nm2"]] for s in sections],
     )
 
 
-def sweep(body, case):
+def validate_search(body, case):
     original = preset(case["motion"]["mode"])
     variables, limits = body["variables"], body["limits"]
+    if not isinstance(variables, dict) or not isinstance(limits, dict):
+        raise ValueError("候选值和约束应为对象")
+    if body["minimize"] not in ("mass_g", "swing_kg_m2", "cg_mm"):
+        raise ValueError("工作台仅支持质量、挥动惯量和重心三个目标")
     if set(variables) != set(original["variables"]):
         raise ValueError("请保留当前模板支持的搜索参数")
     total = 1
@@ -136,23 +181,42 @@ def sweep(body, case):
     for low, high in limits.values():
         number(low, -1e10, 1e10, "约束下限")
         number(high, low, 1e10, "约束上限")
+
+
+def sweep(body, case):
+    validate_search(body, case)
+    variables, limits = body["variables"], body["limits"]
     rows, best = scan(
         dict(case=case, variables=variables, limits=limits, minimize=body["minimize"]),
         validate_trial=validate,
     )
-    return dict(best=best, rows=[
+    for row in rows:
+        row["outside"] = [
+            key for key, (lo, hi) in limits.items()
+            if "metrics" in row and not lo <= row["metrics"][key] <= hi
+        ]
+    return dict(current=evaluate(case)[0], best=best, rows=[
         {k: v for k, v in row.items() if k not in ("curve", "EI")} for row in rows
     ])
 
 
 def cast_result(case):
-    a, _ = cast(case)
-    if not np.isfinite(a).all():
+    a, states, drive, path = cast(case, include_path=True, include_drive=True)
+    if not np.isfinite(a).all() or not np.isfinite(states).all() or not np.isfinite(drive).all():
         raise ValueError("积分未得到有限结果；请检查时间步和输入")
+    peak_steps = [np.hypot(drive[:,1], drive[:,2]).argmax(),
+                  abs(drive[:,3]).argmax(), abs(drive[:,4]).argmax()]
+    step = max(1, math.ceil(len(a) / 480))
+    frames = np.unique(np.r_[np.arange(0, len(a), step), len(a)-1, peak_steps,
+                             a[:, 5].argmax(), a[:, 6].argmax(), a[:, 8].argmax()])
+    rod = states[frames, :-3].reshape(len(frames), -1, 3)[:, :, :2]
     return dict(
+        rods=rod.tolist(), path=path.tolist(), drive=drive.tolist(),
+        frame_steps=frames.tolist(), drive_peaks=np.searchsorted(frames, peak_steps).tolist(),
+        butt_deg=np.rad2deg(np.pi/2-states[frames, 2]).tolist(),
         peak_speed=float(a[:, 5].max()), peak_tension=float(a[:, 6].max()),
         balance_error=float(abs(a[:, -1]).max()),
-        trace=a[np.unique(np.r_[np.arange(0, len(a), max(1, math.ceil(len(a) / 500))), len(a) - 1]), :8].tolist(),
+        trace=a[frames, :9].tolist(),
     )
 
 
@@ -207,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get_content_type() != "application/json":
             return self.json({"error": "仅接受本机 JSON 请求"}, HTTPStatus.FORBIDDEN)
-        if self.path not in ("/api/static", "/api/cast", "/api/sweep", "/api/draft"):
+        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft"):
             return self.json({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -215,13 +279,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("输入过大或为空")
             body = json.loads(self.rfile.read(length))
             case = validate(body["case"])
+            if self.path == "/api/bend":
+                force = number(body["force"], 0, 50, "竿尖载荷 N")
+                _, beam, rows, _ = build(case, bare=body.get("bare") is True)
+                masses = (beam.M[1::3, 1::3].sum(axis=1)
+                          if body.get("gravity") is True else None)
+                return self.json([tip_bend(rows, force * ratio, masses).tolist()
+                                  for ratio in (0.5, 1)])
+            if self.path == "/api/check":
+                validate_search(body, case)
+                static(case)
+                return self.json({"ok": True})
             if self.path == "/api/draft":
                 data = draft_zip(case)
             else:
                 data = {"/api/static": static, "/api/cast": cast_result,
                         "/api/sweep": lambda c: sweep(body, c)}[self.path](case)
                 return self.json(data)
-        except (ValueError, KeyError, IndexError, TypeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
             return self.json({"error": f"算不了这份设计：{exc}"}, HTTPStatus.UNPROCESSABLE_ENTITY)
         self.reply(data, "application/zip", filename="OpenRod-manufacturing-draft.zip")
 

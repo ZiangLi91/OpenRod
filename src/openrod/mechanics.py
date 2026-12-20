@@ -139,6 +139,7 @@ def simulate(
     dt=0.00025,
     end=0.6,
     alpha=0.15,
+    *, include_drive=False,
 ):
     # HHT with positive alpha convention; alpha=0 gives Newmark.
     beta = (1 + alpha) ** 2 / 4
@@ -170,6 +171,7 @@ def simulate(
         raise ValueError("align unlock to step")
     rows = []
     states = []
+    drive = []
     work = loss = power = last = 0.0
     old = np.zeros_like(q)
     for i in range(round(end / dt) + 1):
@@ -199,7 +201,9 @@ def simulate(
         if abs(t - unlock) < 1e-12:
             acc[-1] = ten / spool_mass
         old = f.copy()
-        p = (M @ acc + f)[:3] @ vg
+        # Instantaneous applied load at the prescribed butt, including inertia.
+        reaction = (M @ acc + f)[:3]
+        p = reaction @ vg
         if i:
             work += dt * (power + p) / 2
             loss += dt * brake * (last**2 + v[-1] ** 2) / 2
@@ -221,5 +225,9 @@ def simulate(
                 energy - E0 - work + loss,
             ]
         )
+        if include_drive:
+            drive.append([t, *reaction, p, work, *vg])
         states.append(q.copy())
+    if include_drive:
+        return np.array(rows), np.array(states), np.array(drive)
     return np.array(rows), np.array(states)

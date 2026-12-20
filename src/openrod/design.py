@@ -4,12 +4,14 @@ import math
 
 import numpy as np
 
+from .assembly import accessories, add_mass, reinforcements
 from .laminate import section, transformed
 from .manufacturing import plan
+from .motion import pose_driver
 from .mechanics import Beam, simulate
 
 
-def build(case):
+def build(case, *, bare=False):
     d, c = case["design"], case["catalog"]
     _, _, hardware, _ = plan(d, c)
     L = d["length_mm"]
@@ -30,12 +32,14 @@ def build(case):
             ply["angle_deg"],
         )
         specs.append((mat["cured_mm"] / 1000, Q, m["density"], ply["lap_mm"] / 1000))
+    spans = reinforcements(case)
     breaks = sorted(
         {
             0,
             L,
             *(x for p in d["plies"] for x in p["span_mm"]),
             *(p["x_mm"] for p in hardware),
+            *(edge for a, b, _ in spans for edge in (a, b)),
         }
     )
     x = np.concatenate(
@@ -66,23 +70,35 @@ def build(case):
         rows.append(
             dict(start_mm=lo, end_mm=hi, **section(r, active, case["shear_factor"]))
         )
+        extra = 0.0 if bare else sum(ei for a, b, ei in spans if a <= mid < b)
+        rows[-1]["blank_EI_Nm2"] = rows[-1]["EI_Nm2"]
+        rows[-1]["extra_EI_Nm2"] = extra
+        rows[-1]["EI_Nm2"] += extra
     cols = ["EA_N", "GA_N", "EI_Nm2", "mu_kg_m", "j_kg_m"]
     beam = Beam(np.diff(x) / 1000, *[np.array([r[k] for r in rows]) for k in cols])
     for i, shift in enumerate(correction):
         for dof in (3 * i, 3 * i + 1):
             beam.M[dof, dof] += shift
             beam.M[dof + 3, dof + 3] -= shift
+    # Keep identical section boundaries for paired blank/assembly tests.
+    if bare:
+        return x, beam, rows, []
     for p in hardware:
         mass = p["mass_g"]
         if not isinstance(mass, (float, int)) or not math.isfinite(mass) or mass < 0:
             raise ValueError(f"Missing or invalid installed mass: {p['part']}")
+        if p["kind"] == "seat":
+            a, b = p["seat_start_mm"], p["seat_end_mm"]
+            add_mass(beam.M, x, [dict(start_mm=a, end_mm=b, length_mm=b-a, extra_mass_g=mass)])
+            continue
         i = int(np.searchsorted(x, p["x_mm"])) * 3
         beam.M[i : i + 2, i : i + 2] += np.eye(2) * mass / 1000
+    add_mass(beam.M, x, accessories(case))
     return x, beam, rows, hardware
 
 
-def evaluate(case):
-    x, beam, rows, parts = build(case)
+def evaluate(case, *, bare=False):
+    x, beam, rows, parts = build(case, bare=bare)
     m = beam.M[1::3, 1::3]
     total = m.sum()
     q = np.zeros(beam.N)
@@ -113,7 +129,7 @@ def evaluate(case):
     return summary, np.column_stack([x, shape]), rows
 
 
-def cast(case):
+def cast(case, *, include_path=False, include_drive=False):
     x, beam, _, parts = build(case)
     p = case["motion"]
     mode = p["mode"]
@@ -159,7 +175,7 @@ def cast(case):
         or p["brake"] < 0
     ):
         raise ValueError("Invalid motion")
-    return simulate(
+    result = simulate(
         beam,
         p["payload_g"] / 1000,
         ids,
@@ -168,7 +184,54 @@ def cast(case):
         p["spool_g"] / 1000,
         p["brake"],
         p["release_s"] if mode == "lure" else np.inf,
-        grip,
+        pose_driver(p) if "poses" in p else grip,
         dt=p["dt_s"],
         end=p["end_s"],
+        include_drive=include_drive,
     )
+    if include_path:
+        return (*result, ids[:-1] // 3)
+    return result
+
+
+def tip_bend(rows, force_n, nodal_mass_kg=None):
+    """Inextensible planar cantilever, fixed downward dead load and optional nodal gravity.
+
+    Piecewise constant EI. Midpoint link angles, with half-link bending
+    compliances in series. Newton steps use a tridiagonal tangent.
+    """
+    if not math.isfinite(force_n) or force_n < 0:
+        raise ValueError("Invalid tip force")
+    weights = np.zeros(len(rows)+1) if nodal_mass_kg is None else np.asarray(nodal_mass_kg)*9.81
+    if weights.shape != (len(rows)+1,) or not np.all(np.isfinite(weights) & (weights >= 0)):
+        raise ValueError("Invalid nodal mass")
+    downstream = weights[::-1].cumsum()[::-1][1:]
+    lengths, compliance, forces = [], [], []
+    for row, weight in zip(rows, downstream):
+        length = row["end_mm"] - row["start_mm"]
+        count = max(1, math.ceil(length / 2.5))
+        forces.extend([force_n + weight] * count)
+        lengths.extend([length / count] * count)
+        compliance.extend([length / count / 1000 / row["EI_Nm2"]] * count)
+    ds = np.asarray(lengths)
+    c = np.asarray(compliance)
+    k = 2 / (c + np.r_[0, c[:-1]])
+    load = np.asarray(forces) * ds / 1000
+    theta = np.zeros_like(ds)
+    for _ in range(40):
+        moment = k * np.diff(theta, prepend=0)
+        rhs = load * np.cos(theta) - moment + np.r_[moment[1:], 0]
+        diag = k + np.r_[k[1:], 0] + load * np.sin(theta)
+        for i in range(1, len(k)):
+            ratio = k[i] / diag[i-1]
+            diag[i] -= ratio * k[i]
+            rhs[i] += ratio * rhs[i-1]
+        rhs[-1] /= diag[-1]
+        for i in range(len(k)-2, -1, -1):
+            rhs[i] = (rhs[i] + k[i+1] * rhs[i+1]) / diag[i]
+        # Stay on the primary equilibrium branch.
+        theta = np.clip(theta + rhs, 0, np.pi / 2)
+        if np.max(np.abs(rhs)) < 1e-9:
+            xy = np.column_stack((ds * np.cos(theta), ds * np.sin(theta)))
+            return np.vstack(([0., 0.], xy.cumsum(axis=0)))
+    raise ValueError("静载平衡未收敛")

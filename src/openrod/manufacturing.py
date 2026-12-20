@@ -10,6 +10,8 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from .assembly import seat_span
+
 
 def develop(length, d0, d1, angle, lap):
     """Unroll a cone at ply mid-thickness. Positive fibre angle goes toward +Y."""
@@ -107,10 +109,17 @@ def plan(design, catalog):
         for x in part["positions_mm"]:
             if not 0 <= x <= L:
                 raise ValueError("Part outside blank")
-            od = core(x) + 2 * sum(t for lo, hi, t in layers if lo <= x <= hi)
+            def diameter(station):
+                return core(station) + 2 * sum(t for lo, hi, t in layers if lo <= station <= hi)
+
+            od = diameter(x)
+            seat = spec["kind"] == "seat"
+            a, b = seat_span(spec, x, L) if seat else (x, x)
+            stations = {a, b, *(v for lo, hi, _ in layers for v in (lo, hi) if a < v < b)}
+            max_od = max(map(diameter, stations))
             bore = spec.get("bore_mm")
-            if bore is not None and bore < od:
-                raise ValueError("Part bore smaller than nominal blank")
+            if bore is not None and bore < max_od:
+                raise ValueError("Part bore smaller than nominal blank · 安装孔径小于覆盖区间最大竿径")
             hardware.append(
                 dict(
                     part=part["id"],
@@ -121,6 +130,11 @@ def plan(design, catalog):
                     x_mm=x,
                     blank_od_mm=od,
                     radial_gap_mm=(bore - od) / 2 if bore else "",
+                    seat_start_mm=a if seat else "",
+                    seat_end_mm=b if seat else "",
+                    seat_od_mm=spec.get("seat_od_mm", 20) if seat else "",
+                    max_blank_od_mm=max_od,
+                    min_radial_gap_mm=(bore-max_od)/2 if bore else "",
                     mass_g=spec.get("mass_g", ""),
                     review=spec["review"],
                 )
@@ -174,10 +188,28 @@ def plan(design, catalog):
                 item=spec["model"] + " " + spec["size"],
                 qty=count,
                 unit="pcs",
-                source=catalog["parts_source"],
+                source=spec.get("source") or catalog["parts_source"],
             )
         )
     return cuts, shapes, hardware, bom
+
+
+def roll_layouts(design, catalog, cuts, shapes):
+    """Roll coordinates in millimetres, with SVG origin at the upper left."""
+    groups = {}
+    for ply, row, poly in zip(design["plies"], cuts, shapes, strict=True):
+        key = ply["material"]
+        mat = catalog["materials"][key]
+        width = mat["roll_mm"]
+        group = groups.setdefault(key, dict(material=key, width_mm=width,
+            length_mm=0, area_m2=0, prepreg_g=0, pieces=[]))
+        xy = poly + [row["roll_x_mm"], row["roll_y_mm"]]
+        points = " ".join(f"{x:.5f},{width-y:.5f}" for x, y in xy)
+        group["pieces"].append(dict(order=row["order"], points=points))
+        group["length_mm"] = max(group["length_mm"], row["roll_x_mm"] + row["feed_mm"])
+        group["area_m2"] += row["area_m2"]
+        group["prepreg_g"] += row["prepreg_g"]
+    return list(groups.values())
 
 
 def export(design, catalog, out):
@@ -223,7 +255,7 @@ def export(design, catalog, out):
         with (out / (name + ".csv")).open("w", newline="", encoding="utf-8-sig") as f:
             if name == "assembly" and not rows:
                 f.write(
-                    "part,kind,brand,model,size,x_mm,blank_od_mm,radial_gap_mm,mass_g,review\n"
+                    "part,kind,brand,model,size,x_mm,blank_od_mm,radial_gap_mm,seat_start_mm,seat_end_mm,seat_od_mm,max_blank_od_mm,min_radial_gap_mm,mass_g,review\n"
                 )
             if rows:
                 w = csv.DictWriter(f, fieldnames=rows[0])
@@ -235,25 +267,16 @@ def export(design, catalog, out):
                             for k, v in row.items()
                         }
                     )
-    for group, key in enumerate(
-        dict.fromkeys(p["material"] for p in design["plies"]), 1
-    ):
-        m = catalog["materials"][key]
-        roll = m["roll_mm"]
-        left = 0.0
-        paths = []
-        marks = []
-        for p, row, poly in zip(design["plies"], cuts, shapes):
-            if p["material"] != key:
-                continue
-            xy = poly + [row["roll_x_mm"], row["roll_y_mm"]]
-            pts = " ".join(f"{x:.5f},{roll - y:.5f}" for x, y in xy)
-            paths.append(f'<polygon points="{pts}"/>')
+    for group, sheet in enumerate(roll_layouts(design, catalog, cuts, shapes), 1):
+        m = catalog["materials"][sheet["material"]]
+        roll, length = sheet["width_mm"], sheet["length_mm"]
+        paths, marks = [], []
+        for piece in sheet["pieces"]:
+            row = cuts[piece["order"] - 1]
+            paths.append(f'<polygon points="{piece["points"]}"/>')
             marks.append(
                 f'<text x="{row["roll_x_mm"] + 2}" y="{roll - row["roll_y_mm"] + 4}">P{row["order"]} / {row["angle_deg"]}°</text>'
             )
-            left = max(left, row["roll_x_mm"] + row["feed_mm"])
-        length = left
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{length}mm" height="{roll}mm" viewBox="0 0 {length} {roll}"><title>DRAFT {escape(m["sku"])} · fibre +X</title><g id="outline" fill="#d6e9e5" stroke="#12525b" stroke-width=".2">{"".join(paths)}</g><g id="notes" font-size="3">{"".join(marks)}</g></svg>'
         (out / f"roll-{group}.svg").write_text(svg, encoding="utf-8")
     for name, obj in [("design", design), ("catalog", catalog)]:

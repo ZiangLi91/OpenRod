@@ -15,6 +15,13 @@ const searchLabels = {
 let current, defaults, baseline, version = 0, request = 0, running = false;
 const baselines = new Map();
 const drafts = new Map();
+const searches = new Map();
+const indicators = [...metrics,
+  ["swing_kg_m2","握点转动惯量","kg·m²",6], ["torque_Nm","水平静力矩","N·m",4]
+];
+const indicator = key => indicators.find(([k]) => k === key);
+const goals = [["mass_g","整支竿更轻"],["swing_kg_m2","握点转动惯量更小"],["cg_mm","重心更靠近竿底"]];
+const limitEdge = 1e10;
 const pages = ["design", "casting", "search", "export-files"];
 const storageKey = "openrod.workbench.drafts.v1";
 let activePage, needsStatic = false, sweepResult, sweepPage = 0, showAll = false;
@@ -23,6 +30,9 @@ try {
   const saved = JSON.parse(sessionStorage.getItem(storageKey));
   for (const [mode,c] of Object.entries(saved?.drafts || {}))
     if (["lure","fixed"].includes(mode) && c.motion?.mode === mode) drafts.set(mode,c);
+  for (const mode of drafts.keys()) {
+    if (saved.searches?.[mode]) searches.set(mode,saved.searches[mode]);
+  }
   if (["lure","fixed"].includes(saved?.mode)) startMode = saved.mode;
 } catch { /* Browsers may disable session storage. In-memory drafts still work. */ }
 
@@ -47,7 +57,7 @@ function remember() {
   if (!current) return;
   drafts.set(current.motion.mode, current);
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({mode:current.motion.mode, drafts:Object.fromEntries(drafts)}));
+    sessionStorage.setItem(storageKey, JSON.stringify({mode:current.motion.mode, drafts:Object.fromEntries(drafts), searches:Object.fromEntries(searches)}));
   } catch { /* JSON export is always available. */ }
 }
 function updateProject() {
@@ -66,6 +76,7 @@ function updateProject() {
   ].join(" · ");
 }
 function clearAnalysis() {
+  resetCast();
   for (const id of ["castout", "castplot", "searchout", "cutout"]) $(id).replaceChildren();
   $("castempty").hidden = false;
   $("searchempty").hidden = false;
@@ -77,14 +88,18 @@ function edited(scope = "design") {
   remember();
   updateProject();
   if (scope === "motion") {
+    resetCast();
     for (const id of ["castout","castplot"]) $(id).replaceChildren();
     $("castempty").hidden = false;
     status("抛投设置已更改。点击「运行抛投」计算。","stale");
     return;
   }
+  drawFinish();
+  clearBend();
+  $("seatFit").replaceChildren();
   needsStatic = true;
   clearAnalysis();
-  for (const id of ["metrics","flexplot","layoutplot"]) $(id).dataset.stale = "true";
+  for (const id of ["metrics","blankStats","eiplot","flexplot","layoutplot"]) $(id).dataset.stale = "true";
   updatePageStatus();
 }
 function updatePageStatus() {
@@ -100,6 +115,7 @@ function updatePageStatus() {
   }
 }
 function showPage(page, focus = true) {
+  if (page!=="casting") pauseCast();
   activePage = pages.includes(page) ? page : "design";
   for (const id of pages) $(id).hidden = id !== activePage;
   for (const a of document.querySelectorAll("[data-page]")) {
@@ -155,6 +171,9 @@ function field(container, title, value, update, opt = {}) {
     update(parsed);
     if (!opt.filter) edited(opt.scope);
     else {
+      searches.set(current.motion.mode, readFilters());
+      remember();
+      updateCount();
       sweepResult = undefined;
       $("searchout").replaceChildren();
       $("searchempty").hidden = false;
@@ -194,6 +213,7 @@ function editor(fresh = false) {
   const root = $("inputs"), extra = $("design-details"), d = current.design, c = current.catalog;
   const open = fresh ? new Set() :
     new Set(Array.from(extra.querySelectorAll("details[open]"), x => x.dataset.section));
+  loadFinish();
   root.replaceChildren();
   extra.replaceChildren();
   root.append(el("p","芯模是卷碳布的那根模具。先定竿长和两头直径。","helper"));
@@ -213,7 +233,7 @@ function editor(fresh = false) {
     if (d.plies.length > 1) act.append(button("删", () => redraw(() => d.plies.splice(i,1)), `删除第 ${i+1} 层`));
     const short = grid(box);
     field(short,"层名",p.role,v=>p.role=v,{text:true});
-    field(short,"材料",p.material,v=>p.material=v,{choices:materialChoices});
+    field(short,"材料",p.material,v=>p.material=v,{choices:materialChoices,id:"ply-material-"+i});
     const long = grid(box,true);
     const plyFields = [
       ["起点 mm", p.span_mm, 0], ["终点 mm", p.span_mm, 1], ["纤维角 °", p, "angle_deg"],
@@ -230,7 +250,7 @@ function editor(fresh = false) {
   d.parts.forEach((p, i) => {
     const [box, act] = item(partpane, `配件组 ${i+1}`);
     act.append(button("删", () => redraw(() => d.parts.splice(i,1)), `删除配件组 ${i+1}`));
-    field(box,"配件型号",p.id,v=>p.id=v,{choices:partChoices});
+    field(box,"配件型号",p.id,v=>p.id=v,{choices:partChoices,id:"part-model-"+i});
     const list = grid(box);
     p.positions_mm.forEach((x, j) => {
       field(list,`第 ${j+1} 个距竿底 mm`,x,v=>p.positions_mm[j]=v,{id:`part-${i}-${j}`});
@@ -241,18 +261,75 @@ function editor(fresh = false) {
   if (partChoices.length && d.parts.length < 16)
     partpane.append(button("添加配件组",()=>redraw(()=>d.parts.push({id:partChoices[0][0],positions_mm:[0]}))));
   const dataset = panel(extra,"目录材料 / 配件质量","catalog",open);
+  dataset.append(el("p","从相近型号复制后，按自己的规格书核对参数和来源。复制件保留原数值，选择到铺层或配件组后才参与计算。","helper"));
+  function duplicate(collection, key, material) {
+    let i=1;
+    const prefix=material?"cloth":"part";
+    while(Object.hasOwn(collection,prefix+i)) i++;
+    const id=prefix+i, copy=structuredClone(collection[key]);
+    copy.source="待核实 · 复制自 "+key;
+    if(material) {
+      copy.supplier="自定义";
+      copy.sku=id;
+      copy.elastic.basis=copy.source;
+    } else {
+      copy.brand="自定义";
+      copy.model=id;
+      copy.mass_basis=copy.source;
+      copy.review="请核对安装尺寸和质量";
+      copy.extra_EI_Nm2=0;
+      copy.EI_basis="";
+    }
+    redraw(()=>collection[id]=copy);
+    $(id+"-identity").focus();
+    $(id+"-identity").select();
+  }
+  function identity(box, key, record, material) {
+    const keys=material?["supplier","sku"]:["brand","model","size"];
+    const titles=material?["供应商","碳布型号"]:["品牌","型号","规格"];
+    const fields=grid(box);
+    const update=()=>{
+      const name=keys.map(k=>record[k]).join(" · ");
+      box.querySelector("b").textContent=key+" · "+name;
+      const prefix=material?"ply-material-":"part-model-";
+      for(const select of extra.querySelectorAll("select[id^='"+prefix+"']"))
+        for(const option of select.options)
+          if(option.value===key) option.textContent=name;
+    };
+    keys.forEach((k,i)=>field(fields,titles[i],record[k],v=>{ record[k]=v; update(); },
+      {text:true,id:key+"-"+(i===0?"identity":k)}));
+    field(box,"资料来源",record.source??c.parts_source,v=>record.source=v,{text:true,id:key+"-source"});
+  }
   for(const [key,m] of Object.entries(c.materials)) {
-    const [box] = item(dataset,[m.supplier,m.sku].join(" · "));
-    box.append(el("p",m.elastic.basis,"helper"));
+    const [box,actions] = item(dataset,[key,m.supplier,m.sku].join(" · "));
+    actions.append(button("复制新增",()=>duplicate(c.materials,key,true),"复制碳布 "+key));
+    identity(box,key,m,true);
     const fields = grid(box,true);
-    field(fields,"固化厚度 mm",m.cured_mm,v=>m.cured_mm=v);
+    for(const [k,label] of [["roll_mm","幅宽 mm"],["fibre_gsm","纤维 g/m²"],["resin_fraction","树脂质量比 0–1"],["cured_mm","固化厚度 mm"]])
+      field(fields,label,m[k],v=>m[k]=v,{id:key+"-"+k});
     for(const [k,label] of [["E1_GPa","纵向模量 GPa"],["E2_GPa","横向模量 GPa"],["G12_GPa","剪切模量 GPa"],["nu12","泊松比"],["density","密度 kg/m³"]])
       field(fields,label,m.elastic[k],v=>m.elastic[k]=v);
     field(box,"弹性参数来源",m.elastic.basis,v=>m.elastic.basis=v,{text:true,id:`material-${key}-basis`});
   }
+  dataset.append(el("p","每个型号的加固区间从安装站位向两侧量取。仅填已知的等效附加弯曲刚度，默认 0。重叠区间累加。","helper"));
   for(const [key,p] of Object.entries(c.parts)) {
-    field(dataset,[p.brand,p.model,p.size,"质量 g"].join(" "),p.mass_g,v=>p.mass_g=v,{id:`mass-${key}`});
-    dataset.append(el("p",p.mass_basis || "未提供质量依据","helper"));
+    const [box,actions]=item(dataset,[key,p.brand,p.model,p.size].join(" · "));
+    actions.append(button("复制新增",()=>duplicate(c.parts,key,false),"复制配件 "+key));
+    identity(box,key,p,false);
+    const dims=grid(box);
+    const seatFields=grid(box);
+    seatFields.hidden=p.kind!=="seat";
+    field(seatFields,"轮座全长 mm",p.seat_length_mm??100,v=>p.seat_length_mm=v,{id:key+"-length"});
+    field(seatFields,"轮座外径 mm",p.seat_od_mm??20,v=>p.seat_od_mm=v,{id:key+"-od"});
+    field(dims,"类别",p.kind,v=>{p.kind=v;seatFields.hidden=v!=="seat";},{choices:[["seat","轮座"],["guide","导环"],["tip","顶环"],["other","其他"]],id:key+"-kind"});
+    field(dims,"安装孔径 mm（可空）",p.bore_mm,v=>p.bore_mm=v,{id:key+"-bore"});
+    field(dims,"安装质量 g",p.mass_g,v=>p.mass_g=v,{id:`mass-${key}`});
+    field(box,"质量依据",p.mass_basis,v=>p.mass_basis=v,{text:true,id:key+"-mass-basis"});
+    field(box,"装配备注",p.review,v=>p.review=v,{text:true});
+    const spans = grid(box,true);
+    for(const [k,title] of [["toward_butt_mm","向竿底延伸 mm"],["toward_tip_mm","向竿尖延伸 mm"],["extra_EI_Nm2","附加 EI N·m²"]])
+      field(spans,title,p[k]??0,v=>p[k]=v,{id:key+"-"+k});
+    field(box,"附加 EI 依据",p.EI_basis??"",v=>p.EI_basis=v,{text:true,id:key+"-basis"});
   }
   const advanced = grid(panel(extra,"高级：网格与裁片边距","geometry",open));
   field(advanced, "分析网格间距 mm", current.mesh_mm, v => current.mesh_mm = v);
@@ -271,27 +348,85 @@ function editor(fresh = false) {
     ["line_N_m","线等效刚度 N/m"],["dt_s","时间步长 s"],["end_s","计算时长 s"],
     ...(p.mode === "lure" ? [["spool_g","线杯等效质量 g"],["brake","线杯阻尼"],["release_s","放线时间 s"]] : [])
   ]) field(more,t,p[k],v=>p[k]=v,{id:`motion-${k}`,scope:"motion"});
+  const posePanel=panel(motionRoot,"自定义挥竿动作","poses",p.poses ? new Set(["poses"]) : new Set());
+  posePanel.append(el("p","每行依次为时间 s、竿底向右 mm、竿底向上 mm、从竖直顺时针转角 °。首行全为零，末帧后保持姿态。","helper"));
+  const input=el("textarea");
+  input.id="poseData";
+  input.rows=6;
+  input.maxLength=36000;
+  input.setAttribute("aria-label","竿底动作关键帧");
+  input.value=p.poses?.map(row=>row.join(",")).join("\n") ?? "";
+  const note=el("p","","helper");
+  function syncPose() {
+    const custom=!!p.poses;
+    for(const key of ["stroke_s","stroke_deg"]) $("motion-"+key).disabled=custom;
+    note.textContent=custom ? "按关键帧驱动竿底，常规挥竿时间和角度已停用。" : "留空使用常规挥竿。示例为合成动作。";
+  }
+  input.oninput=()=>{
+    if(!input.value.trim()) delete p.poses;
+    else p.poses=input.value.trim().split(/\r?\n/).map(line=>
+      line.split(/[,，\t]/).map(v=>v.trim() && Number.isFinite(Number(v)) ? Number(v) : v));
+    syncPose();
+    edited("motion");
+  };
+  posePanel.append(input,button("填入示例动作",()=>{
+    input.value="0,0,0,0\n0.10,25,15,9\n0.20,95,25,32\n0.28,120,10,40";
+    input.oninput();
+  }),button("恢复常规挥竿",()=>{input.value="";input.oninput();}),note);
+  syncPose();
 }
 let sweepFields, objective, bounds;
+function readFilters() {
+  return {
+    minimize:objective.value,
+    limits:Object.fromEntries(bounds.map(([k,l,h])=>[k,[l.value,h.value]])),
+    variables:Object.fromEntries(sweepFields.map(([k,input])=>[k,input.value]))
+  };
+}
+function filtersFor(job) {
+  return {
+    minimize: job.minimize,
+    limits: Object.fromEntries(Object.entries(job.limits).map(([k,[l,h]])=>
+      [k,[l===-limitEdge ? "" : String(l), h===limitEdge ? "" : String(h)]])),
+    variables: Object.fromEntries(Object.entries(job.variables).map(([k,v])=>[k,v.join(", ")]))
+  };
+}
+function tokens(input) {
+  return input.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+}
+function updateCount() {
+  const count=sweepFields.reduce((n,[,input])=>n*tokens(input).length,1);
+  $("count").textContent=count>144 ? "超过 144 组，请减少候选值。" :
+    count ? "将计算 "+count+" 组候选" : "请补齐候选值。";
+}
 function searchEditor() {
   const pane = $("searchinputs");
   pane.replaceChildren();
-  objective = field(pane,"我最在乎","mass_g",()=>{}, {choices:[
-    ["mass_g","整支竿更轻"],["swing_kg_m2","挥起来更轻"],["cg_mm","重心更靠近手柄"]
-  ],filter:true});
-  pane.append(el("p","以下是必须满足的条件，留空表示不限。柔度越大，同样的力会把竿尖压得越弯。","helper"));
+  const spec=searches.get(current.motion.mode) || filtersFor(defaults);
+  objective = field(pane,"我最在乎",spec.minimize,()=>{}, {choices:goals,filter:true,id:"objective"});
+  pane.append(el("p","同样的角加速度下，握点转动惯量越小，需要的惯性力矩越小。","helper"));
+  pane.append(el("p","范围含两端，留空不限。柔度表示竿尖每受 1 N 横向力时的线性挠度。","helper"));
   const filters = grid(pane);
-  bounds = [
-    ["compliance_mm_N","竿尖柔度 mm/N"],["frequency_hz","一阶频率 Hz"],["mass_g","质量 g"]
-  ].map(([k,label])=>[
-    k,...[0,1].map(i=>field(filters,label+(i?"上限":"下限"),defaults.limits[k]?.[i],()=>{},{filter:true}))
-  ]);
+  bounds = [];
+  const more = panel(pane,"更多约束 · 重心、惯量与力矩","limits",new Set());
+  const extra=grid(more);
+  for (const key of ["compliance_mm_N","frequency_hz","mass_g","cg_mm","swing_kg_m2","torque_Nm"]) {
+    const [,label,unit]=indicator(key);
+    const parent=bounds.length<3 ? filters : extra;
+    const pair=spec.limits[key] || ["",""];
+    if(parent===extra && pair.some(Boolean)) more.open=true;
+    bounds.push([key,...pair.map((v,i)=>field(parent,label+" "+unit+(i?"上限":"下限"),
+      v,()=>{},{filter:true,id:key+"-"+i}))]);
+  }
   const advanced=panel(pane,"高级：改参与比较的候选值","options",new Set());
-  advanced.append(el("p","默认值已经可以直接跑。要替换候选值，用逗号分隔。","helper"));
+  advanced.append(el("p","用逗号分隔，每项最多 12 个值。删除铺层或配件后，请核对编号。","helper"));
   const params=grid(advanced);
-  sweepFields=Object.entries(defaults.variables).map(([key, values])=>[
-    key,field(params,searchLabels[key] || key,values.join(", "),()=>{},{text:true,filter:true})
+  sweepFields=Object.entries(spec.variables).map(([key, values])=>[
+    key,field(params,searchLabels[key] || key,values,()=>{},{text:true,filter:true})
   ]);
+  const count=el("p","","helper");
+  count.id="count"; count.setAttribute("aria-live","polite"); pane.append(count);
+  updateCount();
 }
 async function get(url, body, binary = false) {
   const result = await fetch(url, body === undefined ? undefined : {
@@ -305,12 +440,13 @@ async function get(url, body, binary = false) {
 }
 function lock(locked) {
   running = locked;
+  $("finish").inert = locked;
   $("inputs").inert = locked;
   $("design-details").inert = locked;
   $("searchinputs").inert = locked;
   $("motion-inputs").inert = locked;
   $("searchout").inert = locked;
-  for (const id of ["calculate","cast","draft","sweep","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
+  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
   $("calculate").textContent = locked ? "处理中…" : "计算竿体";
 }
 async function run(label, fn) {
@@ -381,7 +517,12 @@ function table(host, head, rows, best) {
   rows.forEach((cells,i)=>{
     const row=el("tr");
     if(i===best) row.dataset.best=true;
-    cells.forEach(v=>row.append(el("td",v)));
+    cells.forEach(v=>{
+      const td=el("td");
+      if (v instanceof Node) td.append(v);
+      else td.textContent=v;
+      row.append(td);
+    });
     body.append(row);
   });
   t.append(th,body); wrapper.append(t); host.append(wrapper);
@@ -392,10 +533,149 @@ function metric(label,value,unit,compare) {
   if(compare!==undefined) box.append(el("small",compare));
   return box;
 }
+let trial;
+const readings = new Map();
+function stationCurve(points) {
+  let distance=0;
+  return points.map(([x,y],i)=>{
+    if(i) distance+=Math.hypot(x-points[i-1][0],y-points[i-1][1]);
+    return [distance,x,y];
+  });
+}
+function compareReadings() {
+  $("residualTable").replaceChildren();
+  $("residual").textContent="";
+  const text=$("observations").value.trim();
+  if (!trial || !text) return;
+  const lines=text.split(/\r?\n/);
+  if(lines.length>500) {
+    $("residual").textContent="一次最多对比 500 个站位。";
+    return;
+  }
+  const rows=[], curve=trial.full;
+  let sum=0, peak=0;
+  for(const [index,line] of lines.entries()) {
+    const fields=line.split(/[,，\t]/).map(v=>v.trim());
+    const [s,y]=fields.map(Number);
+    if(fields.length!==2 || fields.some(v=>!v || !Number.isFinite(Number(v))) ||
+       s<0 || s>trial.length || Math.abs(y)>trial.length) {
+      $("residual").textContent="请检查第 "+(index+1)+" 行的数字、站位和单位。";
+      return;
+    }
+    let lo=0, hi=curve.length-1;
+    while(hi-lo>1) {
+      const mid=(hi+lo)>>1;
+      if(curve[mid][0]<s) lo=mid; else hi=mid;
+    }
+    const [a,,ya]=curve[lo], [b,,yb]=curve[hi];
+    const predicted=ya+(yb-ya)*(s-a)/(b-a);
+    const error=predicted-y;
+    rows.push([s,y,predicted.toFixed(3),error.toFixed(3)]);
+    sum+=error*error;
+    peak=Math.max(peak,Math.abs(error));
+  }
+  $("residual").textContent=rows.length+" 点 · 均方根误差 "+Math.sqrt(sum/rows.length).toFixed(3)+" mm · 最大绝对误差 "+peak.toFixed(3)+" mm";
+  table($("residualTable"),["站位 mm","实测 mm","预测 mm","预测 − 实测 mm"],rows);
+}
+$("observations").oninput=()=>{
+  if (trial) readings.set(trial.key,$("observations").value);
+  compareReadings();
+};
+$("bendcsv").onclick=()=>{
+  if(!trial) return;
+  const lines=["specimen,gravity,tip_force_N,station_mm,horizontal_mm,down_mm"];
+  for(const [ratio,curve] of [[.5,trial.half],[1,trial.full]])
+    for(const [s,x,y] of curve) lines.push([trial.specimen,trial.gravity,trial.force*ratio,s,x,y].join(","));
+  download(new Blob([lines.join("\n")],{type:"text/csv"}),"OpenRod-"+trial.specimen+"-bend.csv");
+};
+$("specimen").onchange=clearBend;
+function clearBend() {
+  trial=null;
+  $("measurements").hidden=true;
+  $("observations").value="";
+  compareReadings();
+  $("bendplot").hidden = true;
+  $("bendnote").textContent = "";
+}
+$("gravity").onchange = clearBend;
+$("tipforce").oninput = clearBend;
+$("bendtest").onclick = () => {
+  if (needsStatic) return status("请先计算竿体。","stale");
+  const force = $("tipforce").valueAsNumber;
+  if (!Number.isFinite(force) || force < 0 || force > 50)
+    return status("请输入 0 到 50 N 的载荷。","error");
+  run("正在求解静载平衡…", async live => {
+    const specimen=$("specimen").value, gravity=$("gravity").checked;
+    const [half,full] = await get("/api/bend",{case:current,force,gravity,bare:specimen==="bare"});
+    if (!live() || force !== $("tipforce").valueAsNumber) return;
+    trial={specimen,gravity,force,length:current.design.length_mm,half:stationCurve(half),full:stationCurve(full)};
+    trial.key = [current.motion.mode,trial.length,specimen,gravity,force].join("/");
+    $("observations").value = readings.get(trial.key) || "";
+    $("measurements").hidden=false;
+    compareReadings();
+    $("bendplot").hidden = false;
+    plot("bendplot",[[half,"#747d78","5 4"],[full,"#08735c"]],
+      current.design.length_mm, Math.max(1,full.at(-1)[1]*1.05),"水平距离 mm","下挠 mm",true);
+    $("bendnote").textContent = (specimen==="bare" ? "裸胚 · " : "成品 · ") + ($("gravity").checked ? "含自重 · " : "") + [half,full].map((curve,i)=>
+      (i ? "实线" : "虚线") + " " + force*(i+1)/2 + " N · 竿尖下挠 " +
+      curve.at(-1)[1].toFixed(2) + " mm").join("　");
+    status("静载试验完成。");
+  });
+};
+function drawRolls({rolls,cuts}) {
+  const host=$("cutout");
+  host.replaceChildren();
+  $("cut-note").textContent="卷长方向 → 与纤维平行。按铺层编号选中裁片核对位置，坐标从卷材左下角量起。利用率按裁片面积除以整幅占用面积计算。";
+  rolls.forEach((sheet,index)=>{
+    const card=el("section","","rollcard");
+    const m=current.catalog.materials[sheet.material];
+    const w=sheet.length_mm, h=sheet.width_mm;
+    const use=sheet.area_m2*1e8/(w*h);
+    card.append(el("h3",`卷 ${index+1} · ${m.supplier} · ${m.sku}`),
+      el("p",`用长 ${w.toFixed(2)} mm × 幅宽 ${h} mm　利用率 ${use.toFixed(1)}%　裁片合计 ${sheet.prepreg_g.toFixed(2)} g`));
+    const view=svgNode(card,"svg",{viewBox:`0 0 ${w} ${h}`,role:"img","aria-label":"卷 "+(index+1)+" 裁片排版"});
+    svgNode(view,"rect",{width:w,height:h,fill:"#edf1ed"});
+    const margin=current.design.edge_mm;
+    for(const y of [margin,h-margin])
+      svgNode(view,"path",{d:`M0 ${y}H${w}`,stroke:"#819286","stroke-dasharray":"4 4","vector-effect":"non-scaling-stroke"});
+    const choices=el("div","","rollchoices"), detail=el("p","","rollinfo");
+    card.append(choices,detail);
+    const entries=[];
+    function select(order) {
+      for(const [id,shape,control] of entries) {
+        shape.setAttribute("fill",order===id?"#dba16a":"#bedbd1");
+        control.setAttribute("aria-pressed",String(order===id));
+      }
+      const p=cuts[order-1];
+      detail.textContent=`第 ${order} 层 · ${p.role} · ${p.shape==="sector"?"扇环":"矩形"}　包围框左下角 (${p.roll_x_mm.toFixed(2)}, ${p.roll_y_mm.toFixed(2)}) mm　覆盖竿身 ${p.from_mm}–${p.to_mm} mm　搭接 ${p.lap_mm} mm　接缝 ${p.seam_deg}°　${p.prepreg_g.toFixed(2)} g`;
+    }
+    for(const {order,points} of sheet.pieces) {
+      const label="第 "+order+" 层 · "+cuts[order-1].angle_deg+"°";
+      const shape=svgNode(view,"polygon",{points,stroke:"#18574d","vector-effect":"non-scaling-stroke"});
+      svgNode(shape,"title",{},label);
+      shape.onclick=()=>select(order);
+      const control=button(label,()=>select(order));
+      choices.append(control);
+      entries.push([order,shape,control]);
+    }
+    select(sheet.pieces[0].order);
+    host.append(card);
+  });
+}
+
 function showStatic(result) {
+  drawFinish();
+  clearBend();
   needsStatic = false;
-  for (const id of ["metrics","flexplot","layoutplot"]) delete $(id).dataset.stale;
+  for (const id of ["metrics","blankStats","eiplot","flexplot","layoutplot"]) delete $(id).dataset.stale;
   const b=baseline.metrics, m=result.metrics;
+  const steps=k=>result.stiffness.flatMap(row=>[[row[0],row[k]],[row[1],row[k]]]);
+  plot("eiplot",[[steps(2),"#08735c"],[steps(3),"#9a5935","5 4"]],
+       current.design.length_mm,Math.max(...result.stiffness.map(r=>r[2]))*1.05,
+       "距竿底 mm","EI N·m²");
+  $("blankStats").replaceChildren();
+  table($("blankStats"),["指标","裸胚","成品","装配变化"],indicators.map(([k,label,unit,dp])=>
+    [label+" "+unit,result.blank[k].toFixed(dp),m[k].toFixed(dp),(m[k]-result.blank[k]).toFixed(dp)]));
   $("metrics").replaceChildren(...metrics.map(([k,label,unit,dp])=>{
     const delta=+(m[k]-b[k]).toFixed(dp);
     const comparison = delta === 0 ? "与模板相同" : `较模板 ${delta>0?"+":""}${delta.toFixed(dp)} ${unit}`;
@@ -406,12 +686,114 @@ function showStatic(result) {
   const shape=r=>r.curve.map(([x,y])=>[x,y*.01]);
   plot("flexplot",[[shape(baseline),"#747d78","5 4"],[shape(result),"#08735c"]],Math.max(current.design.length_mm,baseline.curve.at(-1)[0]),Math.max(.001,b.compliance_mm_N,m.compliance_mm_N)*.0104,"距竿底 mm","位移 mm",true);
   layout(result);
+  $("seatFit").replaceChildren();
+  for(const seat of result.parts.filter(p=>p.kind==="seat")) {
+    const gap=seat.min_radial_gap_mm;
+    $("seatFit").append(el("p",seat.model+" · 安装区间 "+seat.seat_start_mm+"–"+seat.seat_end_mm+
+      " mm · 最大竿径 "+seat.max_blank_od_mm.toFixed(3)+" mm · "+
+      (gap===""?"安装孔径未填": "最小径向间隙 "+gap.toFixed(3)+" mm")));
+  }
   $("details").textContent=`绕握持点的挥动惯量 ${m.swing_kg_m2.toFixed(5)} kg·m²　｜　水平持竿重力矩 ${m.torque_Nm.toFixed(3)} N·m`;
-  $("cut-note").textContent = "显示当前设计的裁片尺寸估算。";
-  $("cutout").replaceChildren();
+  drawRolls(result);
   table($("cutout"),["层","材料","纤维角","沿卷 mm","横跨卷 mm"],result.cuts.map(p=>[p.order,p.sku,p.angle_deg+"°",p.feed_mm.toFixed(1),p.width_mm.toFixed(1)]));
 }
+let playbackID=null;
+function pauseCast() {
+  cancelAnimationFrame(playbackID);
+  playbackID=null;
+  $("playcast").textContent="播放";
+}
+function resetCast() {
+  pauseCast();
+  $("replay").hidden=true;
+  $("castscene").replaceChildren();
+  for(const id of ["driveCSV","peakForce","peakTorque","peakPower","peakV","peakT","peakK","playcast","playspeed","castframe"])
+    $(id).onclick=$(id).oninput=null;
+}
+function replayCast({trace,rods,path,butt_deg,drive,frame_steps,drive_peaks}) {
+  resetCast();
+  $("replay").hidden=false;
+  const scene=svg("castscene",350,"抛投回放，等比例平面坐标");
+  let left=0,right=0,bottom=0,top=0;
+  for(let i=0;i<trace.length;i++) {
+    for(const [x,y] of [...rods[i],trace[i].slice(3,5)]) {
+      left=Math.min(left,x); right=Math.max(right,x);
+      bottom=Math.min(bottom,y); top=Math.max(top,y);
+    }
+  }
+  const scale=Math.min(590/(right-left || 1),285/(top-bottom || 1));
+  const X=x=>330+scale*(x-(right+left)/2);
+  const Y=y=>172-scale*(y-(top+bottom)/2);
+  const points=coords=>coords.map(([x,y])=>X(x)+","+Y(y)).join(" ");
+  const line=(stroke,width)=>svgNode(scene,"polyline",{stroke,fill:"none","stroke-width":width,"stroke-linejoin":"round"});
+  const dot=(r,fill)=>svgNode(scene,"circle",{r,fill});
+  const set=(node,[x,y])=>{node.setAttribute("cx",X(x));node.setAttribute("cy",Y(y));};
+  const bar=10**Math.floor(Math.log10(140/scale));
+  svgNode(scene,"path",{d:"M24 323v5h"+scale*bar+"v-5",stroke:"#526058",fill:"none"});
+  svgNode(scene,"text",{x:24,y:317,"font-size":13,fill:"#526058"},bar+" m");
+  const track=line("#b56e40",1.8), rod=line("#08735c",4), cable=line("#366797",1.6);
+  track.setAttribute("stroke-dasharray","2 4");
+  const guides=path.map(()=>dot(3.3,"#193d42"));
+  const handTrack=line("#76518b",2);
+  const butt=dot(5,"#76518b");
+  const lure=dot(5.5,"#d16c1d");
+  const slider=$("castframe"), last=trace.length-1;
+  slider.max=last;
+  function draw(i) {
+    slider.value=i;
+    const row=trace[i], nodes=rods[i], payload=row.slice(3,5);
+    rod.setAttribute("points",points(nodes));
+    track.setAttribute("points",points(trace.slice(0,i+1).map(r=>r.slice(3,5))));
+    cable.setAttribute("points",points([...path.map(j=>nodes[j]),payload]));
+    cable.setAttribute("stroke-dasharray",row[6]>0?"none":"5 4");
+    guides.forEach((node,k)=>set(node,nodes[path[k]]));
+    set(lure,payload);
+    set(butt,nodes[0]);
+    handTrack.setAttribute("points",points(rods.slice(0,i+1).map(r=>r[0])));
+    const [,fx,fy,moment,power,work]=drive[frame_steps[i]];
+    $("driveStats").textContent=[
+      "水平 "+fx.toFixed(3)+" N","竖直 "+fy.toFixed(3)+" N",
+      "合力 "+Math.hypot(fx,fy).toFixed(3)+" N","力矩 "+moment.toFixed(4)+" N·m",
+      "功率 "+power.toFixed(3)+" W","净输入功 "+work.toFixed(4)+" J"
+    ].join(" · ");
+    $("framestats").textContent=[row[0].toFixed(5)+" s","饵速 "+row[5].toFixed(2)+" m/s",
+      "张力 "+row[6].toFixed(2)+" N","出线量 "+row[7].toFixed(3)+" m",
+      "最大曲率 "+row[8].toFixed(3)+" m⁻¹",
+      "竿底 ("+(nodes[0][0]*1000).toFixed(1)+", "+(nodes[0][1]*1000).toFixed(1)+") mm",
+      "转角 "+butt_deg[i].toFixed(1)+"°"].join(" · ");
+  }
+  function play() {
+    let i=Number(slider.value);
+    if(i===last) {i=0;draw(0);}
+    const start=performance.now(), t0=trace[i][0], speed=Number($("playspeed").value);
+    $("playcast").textContent="暂停";
+    function tick(now) {
+      const t=t0+(now-start)*speed/1000;
+      while(i<last && trace[i+1][0]<=t) i++;
+      draw(i);
+      if(i===last) pauseCast();
+      else playbackID=requestAnimationFrame(tick);
+    }
+    playbackID=requestAnimationFrame(tick);
+  }
+  slider.oninput=()=>{pauseCast();draw(Number(slider.value));};
+  $("playcast").onclick=()=>playbackID===null?play():pauseCast();
+  $("playspeed").oninput=()=>{if(playbackID!==null){pauseCast();play();}};
+  for(const [id,k] of [["peakV",5],["peakT",6],["peakK",8]])
+    $(id).onclick=()=>{pauseCast();draw(trace.reduce((best,r,i)=>r[k]>trace[best][k]?i:best,0));};
+  ["peakForce","peakTorque","peakPower"].forEach((id,j)=>{
+    $(id).onclick=()=>{pauseCast();draw(drive_peaks[j]);};
+  });
+  $("driveCSV").onclick=()=>{
+    const header="time_s,Fx_N,Fy_N,torque_Nm,power_W,work_J,vx_m_s,vy_m_s,omega_rad_s";
+    download(new Blob([header+"\n"+drive.map(row=>row.join(",")).join("\n")],
+      {type:"text/csv"}),"OpenRod-drive.csv");
+  };
+  draw(0);
+}
+
 function showCast(result) {
+  replayCast(result);
   $("castempty").hidden = true;
   const cards=el("div","","castmini");
   cards.append(metric("最高理论饵速",result.peak_speed.toFixed(2),"m/s"),metric("峰值线张力",result.peak_tension.toFixed(2),"N"),metric("最大能量平衡误差",result.balance_error.toExponential(2),"J"));
@@ -429,10 +811,21 @@ function download(blob, name) {
   const a=el("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
-async function load(mode, imported, {reset = false, restore = true} = {}) {
+async function load(mode, imported, {reset = false, restore = true, job} = {}) {
   return run("正在载入设计并计算…",async live=>{
     const next=await get("/api/preset/"+mode);
     if (!baselines.has(mode)) baselines.set(mode,await get("/api/static",{case:next.case}));
+    // Old workbench files exported empty variables and limits as placeholders.
+    const legacy=job && !job.workbenchVersion && job.variables && job.limits &&
+      !Object.keys(job.variables).length && !Object.keys(job.limits).length && job.minimize==="mass_g";
+    let importedFilters;
+    if (job && !legacy) {
+      if (job.workbenchVersion !== undefined && job.workbenchVersion !== 2)
+        throw new Error("暂不支持这个工作台文件版本。");
+      const settings={case:imported,variables:job.variables,limits:job.limits,minimize:job.minimize};
+      await get("/api/check",settings);
+      importedFilters=filtersFor(settings);
+    }
     const saved = reset ? undefined : drafts.get(mode);
     const c=imported || saved || next.case;
     let solved, problem;
@@ -442,6 +835,8 @@ async function load(mode, imported, {reset = false, restore = true} = {}) {
       problem = err.message;
     }
     if (!live()) return;
+    if (imported || reset) searches.delete(mode);
+    if (importedFilters) searches.set(mode,importedFilters);
     current = structuredClone(c);
     defaults = next;
     baseline = baselines.get(mode);
@@ -450,9 +845,12 @@ async function load(mode, imported, {reset = false, restore = true} = {}) {
     remember(); updateProject(); editor(true); searchEditor();
     if (solved) {
       showStatic(solved);
-      status(imported ? "已导入并重新计算。" : saved ? "已恢复这支竿的草稿。" : "模板已计算，先改一个参数试试看。");
+      status(imported ? "已导入并重新计算。"+(importedFilters?"已恢复筛选条件。":"旧文件无筛选条件，已使用模板设置。") : saved ? "已恢复这支竿的草稿。" : "模板已计算，先改一个参数试试看。");
     } else {
-      needsStatic = true;
+      drawFinish();
+  clearBend();
+  $("seatFit").replaceChildren();
+  needsStatic = true;
       for (const id of ["flexplot","layoutplot","details"]) $(id).replaceChildren();
       $("metrics").replaceChildren(el("p","草稿还不能计算。请检查输入。","helper"));
       status("草稿已恢复。"+problem,"error");
@@ -474,17 +872,22 @@ function calculate(fromPreview = false) {
 function buildSearch() {
   const body={case:current,variables:{},limits:{},minimize:objective.value};
   for(const [k,input] of sweepFields){
-    const tokens=input.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
-    const values=k.endsWith(".material")?tokens:tokens.map(Number);
+    const list=tokens(input);
+    const values=k.endsWith(".material")?list:list.map(Number);
     if (!values.length || values.some(v=>typeof v==="number"&&!Number.isFinite(v))) throw new Error("候选值用逗号分隔，数值栏只填数字。");
     body.variables[k]=values;
   }
   for(const [k,l,h] of bounds) {
-    if(l.value!=="" || h.value!=="") body.limits[k]=[l.value===""?-1e10:Number(l.value),h.value===""?1e10:Number(h.value)];
+    const label=indicator(k)[1];
+    if (!l.validity.valid || !h.validity.valid) throw new Error(label+"需填写有效数字。");
+    if(l.value==="" && h.value==="") continue;
+    const low=l.value===""?-limitEdge:Number(l.value), high=h.value===""?limitEdge:Number(h.value);
+    if(low>high) throw new Error(label+"下限不能大于上限。");
+    body.limits[k]=[low,high];
   }
   return body;
 }
-function applyChanges(changes) {
+function applyChanges(changes, name="推荐方案") {
   const candidate=structuredClone(current);
   for(const [path,value] of Object.entries(changes)) {
     const bits=path.split("."), leaf=bits.pop();
@@ -495,25 +898,90 @@ function applyChanges(changes) {
     if(!live()) return;
     current=candidate;
     edited();editor();showStatic(result);go("design");
-    status("已应用并重新计算推荐方案。");
+    status("已应用并重新计算"+name+"。");
   });
+}
+function valueText(key, value, signed=false) {
+  const digits=indicator(key)[3];
+  const small=value!==0 && Math.abs(value)<10**(-digits);
+  return (signed && value>0 ? "+" : "")+(small ? value.toExponential(2) : value.toFixed(digits));
+}
+function changesText(row) {
+  const changes=[];
+  for (const [path,to] of Object.entries(row.changes)) {
+    const from=path.split(".").reduce((obj,k)=>obj?.[k],current);
+    if (from!==to) changes.push((searchLabels[path] || path)+"："+(from??"缺失")+" → "+to);
+  }
+  return changes.join(" · ") || "参数与当前设计相同";
+}
+function outsideText(row) {
+  return row.outside.map(key=>{
+    const [lo,hi]=sweepResult.limits[key], [,label,unit]=indicator(key);
+    const v=row.metrics[key], under=v<lo;
+    return label+(under?"低于下限 ":"高于上限 ")+(under?lo:hi)+" "+unit+
+      "（相差 "+valueText(key,Math.abs(v-(under?lo:hi)))+" "+unit+"）";
+  }).join("，");
+}
+function compare(row) {
+  const dialog=$("comparison"), {current:base,goal}=sweepResult;
+  const title=el("h2","方案 #"+row.id+" 与当前设计");
+  title.id="compare-title";
+  const close=button("关闭",()=>dialog.close());
+  const head=el("div","","panel-heading");
+  head.append(title,close);
+  dialog.replaceChildren(head,el("p",changesText(row),"helper"));
+  if(!row.feasible) dialog.append(el("p",row.error || outsideText(row),"warning"));
+  if(row.metrics) {
+    const grid=el("div","","compare-grid");
+    grid.append(el("b","指标"),el("b","当前"),el("b","候选 / 差值"));
+    for(const [key,label,unit] of indicators) {
+      const a=base[key], b=row.metrics[key], delta=b-a;
+      const name=el("div",label), left=el("div",valueText(key,a)), right=el("div",valueText(key,b));
+      name.append(el("small",unit));
+      right.append(el("small",delta===0 ? "相同" : valueText(key,delta,true)));
+      for(const cell of [name,left,right]) {
+        if(key===goal) cell.classList.add("goal");
+        if(row.outside.includes(key)) cell.classList.add("warning");
+      }
+      grid.append(name,left,right);
+    }
+    dialog.append(grid,el("p","差值 = 候选 − 当前。高亮行是本次目标。","helper"));
+  }
+  const action=button("应用方案 #"+row.id,()=>{
+    dialog.close();
+    applyChanges(row.changes,"方案 #"+row.id);
+  });
+  action.className="primary";
+  action.disabled=!row.feasible;
+  dialog.append(action);
+  dialog.showModal();
+  dialog.scrollTop=0;
 }
 function sweepRows() {
   const result = sweepResult, host = $("sweep-table");
   if (!result || !host) return;
-  const eligible = result.rows.filter(row=>row.feasible);
-  const rows = showAll ? result.rows : eligible;
+  const {goal}=result;
+  const rows = result.rows.filter(r=>showAll || r.feasible).sort((a,b)=>
+    Number(!!b.feasible)-Number(!!a.feasible) ||
+    Number(!!a.error)-Number(!!b.error) ||
+    (a.metrics && b.metrics && (a.metrics[goal]-b.metrics[goal] ||
+      b.metrics.frequency_hz-a.metrics.frequency_hz)) || a.id-b.id);
   const size = 10, count = Math.max(1,Math.ceil(rows.length / size));
   sweepPage = Math.max(0,Math.min(sweepPage,count-1));
   const subset = rows.slice(sweepPage*size,(sweepPage+1)*size);
   host.replaceChildren();
   if (!subset.length) {
-    host.append(el("p","没有方案同时满足所有约束。可以放宽柔度范围，或查看全部组合。","helper"));
+    const msg=result.rows.every(r=>r.error)
+      ? "所有组合都无法计算。勾选上方选项查看原因，核对铺层与配件编号。"
+      : "没有方案同时达标。可参考超限统计调整范围，或勾选上方选项查看各组差距。";
+    host.append(el("p",msg,"warning"));
     return;
   }
-  table(host,["编号","质量 g","频率 Hz","柔度 mm/N","状态"],subset.map(r=>[
-    r.id,r.metrics?.mass_g.toFixed(2)??"—",r.metrics?.frequency_hz.toFixed(2)??"—",
-    r.metrics?.compliance_mm_N.toFixed(1)??"—",r.id===result.best?.id?"推荐":r.error??(r.feasible?"满足":"超出约束")
+  const [,label,unit]=indicator(goal);
+  table(host,["编号",label+" "+unit,"状态","操作"],subset.map(r=>[
+    "#"+r.id, r.metrics ? valueText(goal,r.metrics[goal]) : "—",
+    r.id===result.best?.id ? "推荐" : r.error ? "无法计算" : r.feasible ? "达标" : r.outside.map(k=>indicator(k)[1]+"超限").join("、"),
+    button(r.error?"原因":"对比",()=>compare(r),(r.error?"查看原因":"对比方案")+" #"+r.id)
   ]),subset.findIndex(r=>r.id===result.best?.id));
   if (count > 1) {
     const pager = el("nav","","pager");
@@ -536,34 +1004,47 @@ function showSweep(result) {
   const host=$("searchout"), eligible=result.rows.filter(r=>r.feasible).length;
   sweepResult = result; sweepPage = 0; showAll = false;
   $("searchempty").hidden = true;
-  host.replaceChildren(el("p",`已计算 ${result.rows.length} 组，${eligible} 组满足约束。`,"helper"));
-  if (result.best) {
+  const {goal, best, current:base} = result;
+  const [,label,unit]=indicator(goal);
+  const invalid=result.rows.filter(r=>r.error).length;
+  const summary=el("p",`已计算 ${result.rows.length} 组，${eligible} 组满足约束，${result.rows.length-eligible-invalid} 组超限，${invalid} 组无法计算。`,"helper");
+  host.replaceChildren(summary);
+  if (best) {
     const rec=el("div","","recommendation");
-    rec.append(el("h3",`推荐方案 #${result.best.id}`));
-    const m=result.best.metrics;
-    rec.append(el("p",`${m.mass_g.toFixed(2)} g · ${m.frequency_hz.toFixed(2)} Hz · 柔度 ${m.compliance_mm_N.toFixed(1)} mm/N`));
-    const choiceText=Object.entries(result.best.changes)
-      .filter(([path,v])=>path.split(".").reduce((obj,k)=>obj[k],current)!==v)
-      .map(([path,v])=>`${searchLabels[path] || path}：${v}`);
-    rec.append(el("p",choiceText.length ? choiceText.join("；") : "与当前设计参数相同。"));
-    rec.append(button("应用推荐方案",()=>applyChanges(result.best.changes)));
-    host.append(rec);
+    rec.append(el("h3",`推荐方案 #${best.id} · 达标组合中${label}最小`));
+    const delta=best.metrics[goal]-base[goal];
+    const amount=el("div","","score");
+    amount.append(el("strong",valueText(goal,best.metrics[goal])+" "+unit),
+      el("span",delta===0 ? "与当前相同" : "比当前 "+valueText(goal,delta,true)+" "+unit));
+    rec.append(amount,el("p",changesText(best)));
+    const actions=el("div","","review-actions");
+    const apply=button("应用推荐方案",()=>applyChanges(best.changes));
+    apply.className="primary";
+    actions.append(button("对比当前设计",()=>compare(best)),apply);
+    rec.append(actions);
+    host.append(rec,el("p","按未舍入值排序，目标相同优先一阶频率高的方案，再按编号排序。","helper"));
   }
-  const label=el("label","","checkline"), checkbox=el("input");
+  const reasons=[];
+  for(const key of Object.keys(result.limits)) {
+    const n=result.rows.filter(r=>r.outside.includes(key)).length;
+    if (n) reasons.push(indicator(key)[1]+" "+n+" 组");
+  }
+  if (reasons.length) host.append(el("p","超限统计（可重复） · "+reasons.join(" / "),"helper"));
+  const toggle=el("label","","checkline"), checkbox=el("input");
   checkbox.type="checkbox";
-  label.append(checkbox,document.createTextNode("显示全部组合（含未达标）"));
+  toggle.append(checkbox,document.createTextNode("显示全部组合（含未达标）"));
   checkbox.onchange=()=>{ showAll=checkbox.checked; sweepPage=0; sweepRows(); };
   const resultsTable=el("div");
   resultsTable.id="sweep-table";
-  host.append(label,resultsTable);
+  host.append(toggle,resultsTable);
   sweepRows();
 }
 for (const mode of ["lure","fixed"]) $(mode).onclick=()=>{
   if(current?.motion.mode !== mode) load(mode);
 };
 $("reset").onclick=()=>{
-  if (current && JSON.stringify(current) !== JSON.stringify(defaults.case) &&
-      !window.confirm("恢复这支竿的模板？当前参数会丢失，另一种竿型的草稿不受影响。")) return;
+  if (current && (JSON.stringify(current) !== JSON.stringify(defaults.case) || searches.has(current.motion.mode)) &&
+      !window.confirm("恢复这支竿的模板？当前参数和筛选条件会丢失，另一种竿型的草稿不受影响。")) return;
   load(current?.motion.mode || "lure",undefined,{reset:true});
 };
 $("calculate").onclick=()=>calculate();
@@ -573,7 +1054,10 @@ $("cast").onclick=()=>current&&run("正在积分抛投过程…",async live=>{
   if(live()){showCast(result);status("抛投计算完成。结果未进行实物校准。");}
 });
 $("sweep").onclick=()=>current&&run("正在枚举并筛选候选设计…",async live=>{
-  const result=await get("/api/sweep",buildSearch());
+  const job=buildSearch();
+  const result=await get("/api/sweep",job);
+  result.goal=job.minimize;
+  result.limits=job.limits;
   if(live()){showSweep(result);status("候选组合计算完成。");}
 });
 $("draft").onclick=()=>current&&run("正在生成制造草稿…",async live=>{
@@ -582,8 +1066,15 @@ $("draft").onclick=()=>current&&run("正在生成制造草稿…",async live=>{
 });
 $("export").onclick=$("export-page").onclick=()=>{
   if(!current)return;
-  download(new Blob([JSON.stringify({case:current,variables:{},limits:{},minimize:"mass_g"},null,2)],{type:"application/json"}),"OpenRod-design.json");
-  status("已发起设计 JSON 下载。");
+  run("正在检查设计和筛选条件…",async live=>{
+    const job={workbenchVersion:2,...buildSearch()};
+    await get("/api/check",job);
+    if(!live()) return;
+    const blob=new Blob([JSON.stringify(job)],{type:"application/json"});
+    if(blob.size>262144) throw new Error("设计文件超过 256 KB，请精简目录。");
+    download(blob,"OpenRod-design.json");
+    status("已保存设计与筛选条件。");
+  });
 };
 $("import").onclick=()=>$("file").click();
 $("file").onchange=async ()=>{
@@ -593,8 +1084,98 @@ $("file").onchange=async ()=>{
     if(f.size>262144)throw new Error("JSON 文件大于 256 KB。");
     const data=JSON.parse(await f.text()), next=data.case||data;
     if(!["lure","fixed"].includes(next.motion?.mode))throw new Error("JSON 里缺少有效的抛投模式。");
-    await load(next.motion.mode,next);
+    const job=data.case && ["variables","minimize","limits","workbenchVersion"].some(k=>Object.hasOwn(data,k)) ? data : undefined;
+    await load(next.motion.mode,next,{job});
   }catch(e){status(e.message,"error");}
 };
 showPage(location.hash.slice(1),false);
+const finishDefaults = {hoodMode:"manual",hoodBore:18.2,boreTol:0.05,shaftOD:18,shaftTol:0.05,hoodDensity:2.7,paint:"#25443f",trim:"#bc743e",grip:"cork",gripMass:0,hoodMass:0,gripDiameter:23,gripLength:135,hoodLength:28,hoodDiameter:23};
+function loadFinish() {
+  const values = {...finishDefaults,...current.finish};
+  for (const key of Object.keys(finishDefaults)) {
+    const input = $(key);
+    input.value = values[key];
+    input.oninput = () => {
+      if (!input.checkValidity() || !input.value) {
+        $("fitnote").textContent = "请检查尺寸范围，预览保留上次有效值。";
+        return;
+      }
+      current.finish = {...finishDefaults,...current.finish,
+        [key]:input.type==="number" ? input.valueAsNumber : input.value};
+      edited();
+    };
+  }
+  drawFinish();
+}
+function drawFinish() {
+  const a = {...finishDefaults,...current.finish}, d = current.design;
+  const L = d.length_mm;
+  const root = svg("rodview",202,"整竿侧视与握把局部");
+  if (!(L>0)) return;
+  const parts = d.parts.flatMap(p=>p.positions_mm.map(x=>({x,...current.catalog.parts[p.id]})));
+  const seats = parts.filter(p=>p.kind==="seat");
+  const halfSeat=s=>(s.seat_length_mm??100)/2;
+  const start = seats.length ? Math.min(...seats.map(s=>s.x-halfSeat(s))) : L;
+  const grip = a.grip==="none" ? 0 : a.gripLength;
+  const warnings = [];
+  if (grip>start) warnings.push("后握与轮座重叠或超出竿长");
+  if (seats.some(s=>s.x<halfSeat(s) || s.x+halfSeat(s)+a.hoodLength>L)) warnings.push("轮座或轮帽越界");
+  if (seats.some(s=>a.hoodDiameter<=s.bore_mm)) warnings.push("轮帽外径未超过轮座内径");
+  const smooth = seats.length && a.hoodMode!=="manual";
+  $("sleeveFields").hidden = !smooth;
+  $("sleeveInfo").textContent = "";
+  if (smooth) {
+    const wall=(a.hoodDiameter-a.hoodBore-a.boreTol)/2;
+    const gap=a.hoodBore-a.shaftOD, tol=a.boreTol+a.shaftTol;
+    const volume=Math.PI*(a.hoodDiameter**2-a.hoodBore**2)*a.hoodLength/4000;
+    if (wall<=1e-10) warnings.push("轮帽最小壁厚必须大于零");
+    if (gap-tol<=1e-10) warnings.push("轮帽与配合轴未保证正间隙");
+    $("sleeveInfo").textContent = `最小壁厚 ${wall.toFixed(3)} mm · 直径间隙 ${(gap-tol).toFixed(3)} 至 ${(gap+tol).toFixed(3)} mm` +
+      (a.hoodMode==="density" && wall>0 ? ` · 每个轮帽约 ${(volume*a.hoodDensity).toFixed(2)} g` : "");
+  }
+  $("fitnote").textContent = warnings.join(" · ");
+  for(const key of ["hoodLength","hoodDiameter","hoodMode"]) $(key).disabled = !seats.length;
+  $("hoodMass").disabled = !seats.length || a.hoodMode==="density";
+  $("hoodDensity").disabled = a.hoodMode!=="density";
+  const defs = svgNode(root,"defs");
+  for (const [key,color] of Object.entries({metal:"#626d74",shaft:a.paint,handle:{cork:"#c69763",eva:"#232829",wrap:"#484531",none:"#fff"}[a.grip]})) {
+    const gradient=svgNode(defs,"linearGradient",{id:"finish-"+key,x2:"0%",y2:"100%"});
+    for(const [offset,c,alpha] of [[0,color,1],[.25,color,.68],[.52,color,1],[1,"#14191e",1]])
+      svgNode(gradient,"stop",{offset,"stop-color":c,"stop-opacity":alpha});
+  }
+  const detail = Math.min(L,Math.max(360,grip+30,...seats.map(s=>s.x+halfSeat(s)+a.hoodLength+45)));
+  for(const [span,y,label] of [[L,43,"整竿"],[detail,151,"竿底局部"]]) {
+    const scale=610/span, radial=y===43 ? .62 : 1.85;
+    const X=x=>25+x*scale;
+    svgNode(root,"text",{x:20,y:y-25,"font-size":12,fill:"#455850"},label+"   /   "+span+" mm");
+    const box=(x,w,h,fill,r=1)=>svgNode(root,"rect",{x:X(x),width:Math.max(1,w*scale),y:y-h*radial/2,height:h*radial,rx:r,fill});
+    const [b,t]=d.mandrel_mm;
+    const r=Math.max(2,b*radial/2), end=Math.max(1,(b+(t-b)*span/L)*radial/2);
+    svgNode(root,"polygon",{points:`25,${y-r} 635,${y-end} 635,${y+end} 25,${y+r}`,fill:"url(#finish-shaft)"});
+    if(grip>0) {
+      box(0,grip,a.gripDiameter,"url(#finish-handle)",6);
+      if(a.grip!=="eva") for(let x=9;x<grip-3;x+=a.grip==="wrap"?5:12)
+        box(x,.65,a.gripDiameter-2,"#0003");
+      box(0,5,a.gripDiameter+1,"url(#finish-metal)");
+      box(grip-3,3,a.gripDiameter-1,a.trim);
+    }
+    for(const p of parts) {
+      if(p.x>span) continue;
+      if(p.kind==="seat") {
+        const length=2*halfSeat(p), od=p.seat_od_mm??20, front=p.x+length/2;
+        box(front-length,length,od*.95,"url(#finish-metal)",4);
+        box(front-.92*length,.73*length,od,"url(#finish-shaft)",5);
+        box(front,a.hoodLength,a.hoodDiameter,"url(#finish-metal)",4);
+        box(front+1,2,a.hoodDiameter,a.trim);
+        box(front-2+a.hoodLength,2,a.hoodDiameter,a.trim);
+      } else if(["guide","tip"].includes(p.kind)) {
+        const h=10+Math.min(25,parseFloat(p.size)||5);
+        box(p.x-11,11,7,a.trim);
+        svgNode(root,"path",{d:`M${X(p.x-10)} ${y} l${10*scale} ${h} v-${h}`,fill:"none",stroke:"#343c44","stroke-width":1.6});
+        svgNode(root,"ellipse",{cx:X(p.x),cy:y+h,rx:2,ry:h*.28,stroke:"#394148",fill:"none","stroke-width":2});
+      }
+    }
+  }
+}
+
 load(startMode);

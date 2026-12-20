@@ -3,12 +3,14 @@
 import argparse
 import csv
 import json
+import math
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
 
 import numpy as np
 
+from .assembly import export_accessories
 from .design import cast, evaluate
 from .manufacturing import export
 
@@ -38,7 +40,7 @@ def scan(job, *, validate_trial=None):
     if job["minimize"] not in base:
         raise ValueError("Unknown objective")
     for key, (low, high) in job["limits"].items():
-        if key not in base or low > high:
+        if key not in base or not (math.isfinite(low) and math.isfinite(high) and low <= high):
             raise ValueError("Invalid limits")
     rows = []
     for i, opts in enumerate(product(*variables.values())):
@@ -63,8 +65,9 @@ def scan(job, *, validate_trial=None):
     best = min(
         (r for r in rows if r.get("feasible")),
         key=lambda r: (
-            round(r["metrics"][job["minimize"]], 10),
+            r["metrics"][job["minimize"]],
             -r["metrics"]["frequency_hz"],
+            r["id"],
         ),
         default=None,
     )
@@ -75,6 +78,7 @@ def write_case(case, out, dynamic):
     metrics, curve, sections = evaluate(case)
     out.mkdir(exist_ok=True, parents=True)
     export(case["design"], case["catalog"], out)
+    export_accessories(case, out)
     (out / "case.json").write_text(
         json.dumps(case, indent=2, ensure_ascii=False), encoding="utf-8"
     )
