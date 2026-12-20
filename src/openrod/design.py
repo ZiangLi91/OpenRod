@@ -161,8 +161,28 @@ def cast(case, *, include_path=False, include_drive=False):
                 raise ValueError("ring_height_mm must be a non-negative number")
             height[a["x_mm"]] = h
     offsets = None
-    if mode == "lure" and any(height.values()):
-        offsets = np.r_[0.0, [sign * height[g] / 1000 for g in guides], 0.0]
+    start_mm, start_off = 0.0, 0.0
+    if mode == "lure":
+        # 渔轮出线点（可选）：轮座配件的 reel_height_mm 是线杯出线点到竿轴的距离。
+        # 给出时线从轮座中心那一点、偏离竿轴这个高度处出发，而不是从竿底沿竿轴出发。
+        reels = []
+        for a in parts:
+            if a["kind"] == "seat":
+                h = case["catalog"]["parts"][a["part"]].get("reel_height_mm", 0)
+                if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
+                    raise ValueError("reel_height_mm must be a non-negative number")
+                if h:
+                    reels.append((a["x_mm"], h))
+        if len(reels) > 1:
+            raise ValueError("Only one reel seat may set reel_height_mm")
+        if reels:
+            start_mm, h = reels[0]
+            if not 0 <= start_mm < guides[0]:
+                raise ValueError("Reel seat must lie below the first guide")
+            start_off = sign * h / 1000
+            ids[0] = 3 * np.searchsorted(x, start_mm)
+        if any(height.values()) or reels:
+            offsets = np.r_[start_off, [sign * height[g] / 1000 for g in guides], 0.0]
     T = p["stroke_s"]
     stroke = np.deg2rad(p["stroke_deg"])
 
@@ -179,7 +199,7 @@ def cast(case, *, include_path=False, include_drive=False):
     rest = p["drop_m"] + (x[-1] / 1000 if mode == "lure" else 0)
     if offsets is not None:
         # 有导环高度时，竿内那段线是折线，比竿长略长；原长按竖直初态的实际路径算，避免初始额外拉伸
-        pts = np.column_stack([-offsets[:-1], np.r_[0.0, guides] / 1000])
+        pts = np.column_stack([-offsets[:-1], np.r_[start_mm, guides] / 1000])
         rest = p["drop_m"] + np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()
     # 鱼线二选一：line_EA_N（拉伸刚度 EA，N，随放线变软）或 line_N_m（常刚度 N/m）
     line_EA = p.get("line_EA_N")

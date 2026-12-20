@@ -78,7 +78,8 @@ class LureTemplate(unittest.TestCase):
         job = json.loads((ROOT / "examples/design/lure.json").read_text())
         case = copy.deepcopy(job["case"])
         for part, h in heights.items():
-            case["catalog"]["parts"][part]["ring_height_mm"] = h
+            key = "reel_height_mm" if case["catalog"]["parts"][part]["kind"] == "seat" else "ring_height_mm"
+            case["catalog"]["parts"][part][key] = h
         case["motion"]["guide_side"] = side
         if end:
             case["motion"]["end_s"] = end
@@ -96,6 +97,12 @@ class LureTemplate(unittest.TestCase):
         work = abs(tall[:, 9]).max()
         self.assertLess(abs(tall[:, -1]).max() / work, 1e-3)
         self.assertGreater(abs(tall[:, 6].max() - base[:, 6].max()), 1e-6)
+
+    def test_reel_start_point(self):
+        # 线从渔轮出线点（轮座中心、偏离竿轴 70 mm）出发：初始张力仍等于饵重，能量收支闭合
+        rows = self.run_case({"dps": 70, "kl16": 22, "kl8": 14, "kt5": 9, "top": 3}, end=0.3)
+        self.assertAlmostEqual(rows[0, 6], 0.008 * 9.81, delta=1e-6)
+        self.assertLess(abs(rows[:, -1]).max() / abs(rows[:, 9]).max(), 1e-3)
 
     def test_bad_side_rejected(self):
         with self.assertRaises(ValueError):
