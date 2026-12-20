@@ -297,8 +297,8 @@ def inverse(body, case):
     )
     loads = sorted({t["load_g"] for t in targets if "load_g" in t} | set(body.get("loads", [])))
     found = res.pop("case")
-    if loads:
-        res.update(bend_curves(found, loads[:8], bare, gravity))
+    res["curves"] = bend_curves(found, loads[:8], bare, gravity)["curves"] if loads else []
+    res["mass_g"] = float(inverse_predict(found, [{"mass_g": 1}], bare=bare)[0])
     return res
 
 

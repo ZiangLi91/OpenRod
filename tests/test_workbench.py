@@ -327,6 +327,13 @@ class InverseEndpoint(unittest.TestCase):
             self.assertAlmostEqual(v / step, round(v / step), places=6)
         json.dumps(res, allow_nan=False)
 
+    def test_mass_only_reports_mass(self):
+        res = workbench.inverse(dict(variables={"design.mandrel_mm.0": [8, 12]},
+                                     targets=[{"mass_g": 33}]), self.case)
+        self.assertEqual(res["curves"], [])
+        self.assertAlmostEqual(res["mass_g"], res["targets"][0]["predicted"], places=9)
+        self.assertTrue(res["reached"])
+
     def test_rejects_other_fields(self):
         for variables in ({"design.length_mm": [1000, 2000]},
                           {"design.plies.99.span_mm.1": [0, 10]},

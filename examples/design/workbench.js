@@ -1175,6 +1175,7 @@ function invChanged() {
   invClear("输入改过了，请重新反推或出图。");
 }
 function syncText() {
+  inv.textError=null;
   $("inv-targets").value=inv.targets.map(t=>[t.load_g, t.x_mm ?? "", +t.drop_mm.toFixed(1)].join(", ")).join("\n");
 }
 function readText() {
@@ -1182,8 +1183,9 @@ function readText() {
   const lines=$("inv-targets").value.split(/\n/).map(v=>v.trim()).filter(Boolean);
   for (const [i,line] of lines.entries()) {
     const f=line.split(/[,，\t]/).map(v=>v.trim());
-    const load=Number(f[0]), drop=Number(f[2]);
-    if (f.length!==3 || !f[0] || !f[2] || !(load>0) || !(drop>0) || (f[1] && !(Number(f[1])>0)))
+    const load=Number(f[0]), drop=Number(f[2]), pos=Number(f[1]);
+    const ok=v=>Number.isFinite(v) && v>0;
+    if (f.length!==3 || !f[0] || !f[2] || !ok(load) || !ok(drop) || (f[1] && !ok(pos)))
       throw new Error("请检查目标第 "+(i+1)+" 行：挂重, 位置(可空), 下垂。");
     out.push({load_g:load,x_mm:f[1]?Number(f[1]):null,drop_mm:drop});
   }
@@ -1193,6 +1195,7 @@ function invFlags() {
   return {bare:$("inv-specimen").value==="bare",gravity:$("inv-gravity").checked};
 }
 function apiTargets() {
+  if (inv.textError) throw new Error(inv.textError);
   const targets=inv.targets.map(t=>{
     const o={load_g:t.load_g,drop_mm:+t.drop_mm.toFixed(2)};
     if (t.x_mm!=null) o.x_mm=t.x_mm;
@@ -1205,27 +1208,29 @@ function apiTargets() {
   return targets;
 }
 async function refreshBase() {
-  if (!current || needsStatic) return drawInv();
+  if (!current || needsStatic) { inv.base=null; inv.baseKey=""; return drawInv(); }
   const loads=invLoads();
-  if (!loads.length) return drawInv();
+  if (!loads.length) { inv.base=null; inv.baseKey=""; return drawInv(); }
   const key=JSON.stringify([version,loads,invFlags()]);
   if (key===inv.baseKey) return drawInv();
-  inv.baseKey=key;
+  // 条件变了：先撤掉不对应的旧曲线，再等新数据
+  inv.baseKey=key; inv.base=null; drawInv();
+  const seq=inv.baseSeq=(inv.baseSeq||0)+1;
   try {
     const data=await get("/api/curves",{case:current,loads,...invFlags()});
-    if (key!==inv.baseKey) return;
+    if (seq!==inv.baseSeq) return;
     inv.base=data;
     if (inv.seed) {
       inv.seed=false;
-      const L=current.design.length_mm;
-      for (const c of data.curves) if (c.load_g===100 || c.load_g===300 || data.curves.length===1)
-        inv.targets.push({load_g:c.load_g,x_mm:null,drop_mm:c.points.at(-1)[1]});
-      if (!inv.targets.length) inv.targets.push({load_g:loads[0],x_mm:null,drop_mm:data.curves[0].points.at(-1)[1]});
+      const c=data.curves[0];
+      inv.targets.push({load_g:c.load_g,x_mm:null,drop_mm:c.points.at(-1)[1]});
       syncText();
-      if (inv.targets.some(t=>!loads.includes(t.load_g))) { inv.baseKey=""; return refreshBase(); }
     }
     drawInv();
-  } catch (e) { inv.baseKey=""; status(e.message,"error"); }
+  } catch (e) {
+    if (seq!==inv.baseSeq) return;
+    inv.baseKey=""; status(e.message,"error");
+  }
 }
 function curveAt(points, s) {
   let lo=0, hi=points.length-1;
@@ -1313,10 +1318,13 @@ function svgPoint(evt) {
   const {L,yMax,left,top,W,H}=inv.view;
   return {s:(p.x-left)/W*L, y:(p.y-top)/H*yMax};
 }
-function placeTarget(t, s, y) {
+function placeTarget(t, s, y, snap=true) {
+  // 鼠标：靠近竿尖 1% 内吸附到竿尖，其余按 5 mm 取整；键盘：按 1 mm 精确移动，不吸附
   const L=current.design.length_mm;
-  s=Math.max(1,Math.min(L,s)); y=Math.max(0.1,Math.min(L,y));
-  t.x_mm = s>=L-L*0.01 ? null : Math.round(s/5)*5;
+  y=Math.max(0.1,Math.min(L,y));
+  let x=snap ? (s>=L*0.99 ? L : Math.round(s/5)*5) : Math.round(s);
+  x=Math.max(1,Math.min(L,x));
+  t.x_mm = x>=L ? null : x;
   t.drop_mm=Math.round(y*10)/10;
 }
 $("inv-plot").addEventListener("pointerdown",evt=>{
@@ -1365,11 +1373,11 @@ $("inv-plot").addEventListener("keydown",evt=>{
   if (!c || running) return;
   const t=inv.targets[+c.dataset.index], d=evt.shiftKey?10:1, L=current.design.length_mm;
   const moves={ArrowUp:[0,-d],ArrowDown:[0,d],ArrowLeft:[-d,0],ArrowRight:[d,0]};
-  if (evt.key==="Delete"||evt.key==="Backspace") { inv.targets.splice(+c.dataset.index,1); syncText(); invChanged(); return; }
+  if (evt.key==="Delete"||evt.key==="Backspace") { evt.preventDefault(); inv.targets.splice(+c.dataset.index,1); syncText(); invChanged(); refreshBase(); return; }
   if (!moves[evt.key]) return;
   evt.preventDefault();
   const [ds,dy]=moves[evt.key];
-  placeTarget(t,(t.x_mm??L)+ds*5,t.drop_mm+dy);
+  placeTarget(t,(t.x_mm??L)+ds*5,t.drop_mm+dy,false);
   syncText(); invChanged();
   const again=$("inv-plot").querySelector(`.inv-point[data-index="${c.dataset.index}"]`);
   if (again) again.focus();
@@ -1418,18 +1426,12 @@ function showInverse(res, mode) {
   } else host.append(el("p","按左边填的参数值画出的弯曲形状。"));
   const tgt=apiTargets();
   const L=current.design.length_mm;
-  const before=t=>{
-    if (mode==="solve") return null;
-    if ("mass_g" in t) return inv.base?.mass_g;
-    const c=inv.base?.curves.find(c=>c.load_g===t.load_g);
-    return c ? curveAt(c.points,t.x_mm??L) : undefined;
-  };
   const fmt=(v,u)=>v==null||!Number.isFinite(v)?"—":v.toFixed(1)+" "+u;
   const rows=tgt.map((t,i)=>"mass_g" in t
-    ? ["竿重","—",t.mass_g+" g",fmt(mode==="solve"?res.start[i]:before(t),"g"),fmt(res.predicted[i],"g")]
-    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",fmt(mode==="solve"?res.start[i]:before(t),"mm"),fmt(res.predicted[i],"mm")]);
+    ? ["竿重","—",t.mass_g+" g",fmt(res.start?.[i],"g"),fmt(res.predicted?.[i],"g")]
+    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",fmt(res.start?.[i],"mm"),fmt(res.predicted?.[i],"mm")]);
   if (rows.length) { const t1=el("div"); host.append(t1); table(t1,["挂重","位置 mm","目标","当前设计",mode==="solve"?"反推设计":"这组参数"],rows); }
-  host.append(el("p","这组参数的竿重："+res.mass_g.toFixed(1)+" g（"+($("inv-specimen").value==="bare"?"裸胚":"成品")+"）","helper"));
+  if (Number.isFinite(res.mass_g)) host.append(el("p","这组参数的竿重："+res.mass_g.toFixed(1)+" g（"+($("inv-specimen").value==="bare"?"裸胚":"成品")+"）","helper"));
   const changes=Object.entries(res.changes).filter(([p,v])=>v!==inv.fields.find(f=>f.path===p)?.original);
   const t2=el("div"); host.append(t2);
   table(t2,["参数","当前","新值"],changes.length?changes.map(([p,v])=>[labels[p]||p,inv.fields.find(f=>f.path===p).original,v]):[["参数没有变化","",""]]);
@@ -1444,7 +1446,8 @@ function runInverse() {
     if(!live()) return;
     res.predicted=res.targets.map(t=>t.predicted);
     inv.result=res; inv.candidate={curves:res.curves||[]};
-    for (const f of inv.fields) if (f.path in res.changes) f.value.value=res.changes[f.path];
+    // 反推以当前设计为底稿：没参与反推的参数回到当前值，参数栏与结果始终是同一个设计
+    for (const f of inv.fields) f.value.value = f.path in res.changes ? res.changes[f.path] : f.original;
     showInverse(res,"solve"); drawInv();
     status(res.reached?"反推完成。":"反推完成，但没能完全满足目标。");
   });
@@ -1453,18 +1456,24 @@ $("inverse").onclick=runInverse;
 $("inv-preview").onclick=()=>current&&run("正在按这些值计算弯曲…",async live=>{
   invClear();
   const changes=changedValues();
-  const data=await get("/api/curves",{case:withChanges(changes),loads:invLoads(),targets:apiTargets(),...invFlags()});
+  const loads=invLoads(), targets=apiTargets();
+  if (!loads.length) throw new Error("请先放一个目标点，或填写新加目标点的挂重。");
+  const body={loads,targets,...invFlags()};
+  const data=await get("/api/curves",{case:withChanges(changes),...body});
+  const before=await get("/api/curves",{case:current,...body});
   if(!live()) return;
   inv.candidate=data;
-  showInverse({...data,changes},"preview"); drawInv();
+  showInverse({...data,changes,start:before.predicted,startMass:before.mass_g},"preview"); drawInv();
   status("已按这些值画出弯曲形状。");
 });
 $("inv-targets").oninput=()=>{
-  try { inv.targets=readText(); invChanged(); refreshBase(); } catch(e) { status(e.message,"error"); }
+  invChanged();
+  try { inv.targets=readText(); inv.textError=null; refreshBase(); }
+  catch(e) { inv.textError=e.message; status(e.message,"error"); }
 };
 for (const id of ["inv-specimen","inv-gravity"]) $(id).addEventListener("change",()=>{ invChanged(); refreshBase(); });
 $("inv-mass").addEventListener("input",invChanged);
-$("inv-load").addEventListener("change",refreshBase);
+$("inv-load").addEventListener("change",()=>{ invChanged(); refreshBase(); });
 $("inv-vars").addEventListener("input",invChanged);
 $("inv-vars").addEventListener("change",invChanged);
 showPage(location.hash.slice(1),false);

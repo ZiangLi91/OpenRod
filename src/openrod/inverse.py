@@ -201,7 +201,8 @@ def solve(job, *, max_iter=40, validate_trial=None, steps=None):
             du = -np.linalg.solve(A + damp * np.diag(np.maximum(np.diag(A), 1e-12)), g)
             trial = np.clip(u + du, 0, 1)
             rt, gt = residual(trial)
-            if rt is not None and rt @ rt < cost:
+            # Accept a lower cost, or the first point that meets every tolerance.
+            if rt is not None and (rt @ rt < cost or (met(gt) and not met(got))):
                 u, r, got, cost = trial, rt, gt, rt @ rt
                 damp = max(damp / 3, 1e-9)
                 improved = True
@@ -235,10 +236,10 @@ def solve(job, *, max_iter=40, validate_trial=None, steps=None):
         for combo in itertools.islice(itertools.product(*options), 256):
             uu = (np.array(combo) - lo) / span
             rr, gg = residual(uu)
-            if rr is not None and (best is None or rr @ rr < best[0]):
-                best = (rr @ rr, uu, rr, gg, np.array(combo))
-            if best is not None and combo == tuple(o[0] for o in options) and met(gg):
-                break
+            # Rank by "meets every tolerance" first, then by cost.
+            score = (not met(gg), float(rr @ rr)) if rr is not None else None
+            if score is not None and (best is None or score < best[0]):
+                best = (score, uu, rr, gg, np.array(combo))
         if best is None:
             raise ValueError("No valid design on the manufacturing grid near the answer")
         _, u, r, got, values = best
