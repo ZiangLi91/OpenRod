@@ -253,7 +253,9 @@ def cast(case, *, include_path=False, include_drive=False):
         rod_damping_s=tau,
     )
     if include_path:
-        return (*result, ids[:-1] // 3)
+        # 线经过的节点编号，以及每个点沿截面法向的偏置（m，导环高度；无偏置时为 0）
+        line_offsets = np.zeros(len(ids) - 1) if offsets is None else np.asarray(offsets[:-1])
+        return (*result, ids[:-1] // 3, line_offsets)
     return result
 
 

@@ -210,7 +210,7 @@ def sweep(body, case):
 
 
 def cast_result(case):
-    a, states, drive, path = cast(case, include_path=True, include_drive=True)
+    a, states, drive, path, offsets = cast(case, include_path=True, include_drive=True)
     if not np.isfinite(a).all() or not np.isfinite(states).all() or not np.isfinite(drive).all():
         raise ValueError("积分未得到有限结果；请检查时间步和输入")
     peak_steps = [np.hypot(drive[:,1], drive[:,2]).argmax(),
@@ -218,9 +218,13 @@ def cast_result(case):
     step = max(1, math.ceil(len(a) / 480))
     frames = np.unique(np.r_[np.arange(0, len(a), step), len(a)-1, peak_steps,
                              a[:, 5].argmax(), a[:, 6].argmax(), a[:, 8].argmax()])
-    rod = states[frames, :-3].reshape(len(frames), -1, 3)[:, :, :2]
+    nodes = states[frames, :-3].reshape(len(frames), -1, 3)
+    rod = nodes[:, :, :2]
+    # 线实际经过的点：节点位置 + 偏置 × 截面法向 (-sinθ, cosθ)，与求解器一致
+    theta = nodes[:, path, 2]
+    line_points = rod[:, path] + offsets[None, :, None] * np.stack([-np.sin(theta), np.cos(theta)], -1)
     return dict(
-        rods=rod.tolist(), path=path.tolist(), drive=drive.tolist(),
+        rods=rod.tolist(), path=path.tolist(), line_points=line_points.tolist(), drive=drive.tolist(),
         frame_steps=frames.tolist(), drive_peaks=np.searchsorted(frames, peak_steps).tolist(),
         butt_deg=np.rad2deg(np.pi/2-states[frames, 2]).tolist(),
         peak_speed=float(a[:, 5].max()), peak_tension=float(a[:, 6].max()),

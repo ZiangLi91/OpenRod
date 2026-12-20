@@ -76,6 +76,15 @@ class Cast(unittest.TestCase):
         damped = cast(case)[0]
         self.assertGreater(damped[-1, 10], plain[-1, 10])
         self.assertLess(abs(damped[:, -1]).max() / abs(damped[:, 9]).max(), 1e-3)
+        # τ = 2ζ₁/ω₁，ω₁ 取竿底固支一阶频率
+        from unittest import mock
+
+        import openrod.design as design
+        case["motion"]["rod_damping_ratio"] = 0.02
+        with mock.patch.object(design, "simulate", wraps=design.simulate) as spy:
+            cast(case)
+        f1 = design.evaluate(case)[0]["frequency_hz"]
+        self.assertAlmostEqual(spy.call_args.kwargs["rod_damping_s"], 2 * 0.02 / (2 * np.pi * f1), places=15)
         for bad in (-0.1, 1.0, True):
             case["motion"]["rod_damping_ratio"] = bad
             with self.assertRaises(ValueError):

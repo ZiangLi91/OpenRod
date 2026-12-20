@@ -220,6 +220,13 @@ class WorkbenchTest(unittest.TestCase):
         parts["dps"]["reel_height_mm"] = 70
         tuned = workbench.cast_result(workbench.validate(case))
         self.assertNotEqual(plain["trace"], tuned["trace"])
+        # 回放画的线点：无高度时就是节点；有高度时偏离节点恰好是设定的高度
+        import numpy as np
+        for result, gap in ((plain, 0.0), (tuned, 0.022)):
+            rods, pts = np.array(result["rods"]), np.array(result["line_points"])
+            k = 1  # 第一个导环（kl16）
+            dist = np.linalg.norm(pts[:, k] - rods[:, result["path"][k]], axis=1)
+            np.testing.assert_allclose(dist, gap, atol=1e-12)
         for key, bad in (("line_EA_N", -1), ("rod_damping_ratio", 0.9), ("guide_side", "left")):
             with self.subTest(key=key):
                 broken = deepcopy(case)

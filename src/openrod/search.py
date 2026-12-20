@@ -102,7 +102,7 @@ def write_case(case, out, dynamic):
             out / "cast.csv",
             a,
             delimiter=",",
-            header="time_s,tipX,tipY,payloadX,payloadY,speed,tension,payout,max_abs_curvature,work,brake_loss,balance_error",
+            header="time_s,tipX,tipY,payloadX,payloadY,speed,tension,payout,max_abs_curvature,work,damping_loss,balance_error",
             comments="",
         )
         np.savez_compressed(out / "states.npz", q=q, t=a[:, 0])

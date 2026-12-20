@@ -104,6 +104,25 @@ class LureTemplate(unittest.TestCase):
         self.assertAlmostEqual(rows[0, 6], 0.008 * 9.81, delta=1e-6)
         self.assertLess(abs(rows[:, -1]).max() / abs(rows[:, 9]).max(), 1e-3)
 
+    def test_initial_lure_hangs_under_offset_tip_ring(self):
+        # 竖直初态：竿轴法向 v = (-1, 0)。纺车（below）偏置为 -h，梢环点在 x = +h（前方）；枪柄（above）在 x = -h
+        job = json.loads((ROOT / "examples/design/lure.json").read_text())
+        for side, x0 in (("below", 0.003), ("above", -0.003)):
+            case = copy.deepcopy(job["case"])
+            case["catalog"]["parts"]["top"]["ring_height_mm"] = 3
+            case["motion"].update(guide_side=side, end_s=case["motion"]["dt_s"])
+            rows, states = cast(case)
+            # 静平衡后竿会被偏心张力和自重略微压弯，所以只要求在 0.5 mm 内、方向正确
+            self.assertAlmostEqual(states[0][-3], x0, delta=5e-4)
+            self.assertGreater(states[0][-3] * x0, 0)
+            # 垂线长度（静平衡后梢环点到饵）= drop + 静伸长
+            q = states[0]
+            th = q[-4]
+            tip = q[-6:-4] + (-0.003 if side == "below" else 0.003) * np.array([-np.sin(th), np.cos(th)])
+            hang = np.linalg.norm(q[-3:-1] - tip)
+            m, k = case["motion"]["payload_g"] / 1000, case["motion"]["line_N_m"]
+            self.assertAlmostEqual(hang, case["motion"]["drop_m"] + m * 9.81 / k, delta=2e-4)
+
     def test_bad_side_rejected(self):
         with self.assertRaises(ValueError):
             self.run_case({"kl16": 22}, side="left", end=0.001)

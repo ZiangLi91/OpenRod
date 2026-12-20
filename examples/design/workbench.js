@@ -715,7 +715,7 @@ function resetCast() {
   for(const id of ["driveCSV","peakForce","peakTorque","peakPower","peakV","peakT","peakK","playcast","playspeed","castframe"])
     $(id).onclick=$(id).oninput=null;
 }
-function replayCast({trace,rods,path,butt_deg,drive,frame_steps,drive_peaks}) {
+function replayCast({trace,rods,path,line_points,butt_deg,drive,frame_steps,drive_peaks}) {
   resetCast();
   $("replay").hidden=false;
   const scene=svg("castscene",350,"抛投回放，等比例平面坐标");
@@ -749,9 +749,10 @@ function replayCast({trace,rods,path,butt_deg,drive,frame_steps,drive_peaks}) {
     const row=trace[i], nodes=rods[i], payload=row.slice(3,5);
     rod.setAttribute("points",points(nodes));
     track.setAttribute("points",points(trace.slice(0,i+1).map(r=>r.slice(3,5))));
-    cable.setAttribute("points",points([...path.map(j=>nodes[j]),payload]));
+    const through=line_points?line_points[i]:path.map(j=>nodes[j]);
+    cable.setAttribute("points",points([...through,payload]));
     cable.setAttribute("stroke-dasharray",row[6]>0?"none":"5 4");
-    guides.forEach((node,k)=>set(node,nodes[path[k]]));
+    guides.forEach((node,k)=>set(node,through[k]));
     set(lure,payload);
     set(butt,nodes[0]);
     handTrack.setAttribute("points",points(rods.slice(0,i+1).map(r=>r[0])));
