@@ -164,6 +164,42 @@ class FineMesh(unittest.TestCase):
 
 
 class StepSplitting(unittest.TestCase):
+    def test_unsplit_steps_see_exact_grid_times(self):
+        # 不拆步时，握把运动在 i·dt 时刻求值（不是 (i−1)·dt + dt 的浮点重建），输出时间也是 i·dt
+        args = list(example("lure", 8))
+        grip, seen = args[8], []
+
+        def spy(t):
+            seen.append(t)
+            return grip(t)
+
+        args[8] = spy
+        dt = 0.0006
+        rows, _ = simulate(*args, dt=dt, end=0.05)
+        steps = np.arange(len(rows))
+        self.assertTrue(set(steps * dt) <= set(seen))
+        np.testing.assert_array_equal(rows[:, 0], steps * dt)
+
+    def test_failure_reports_time_and_residual(self):
+        # 拆到底仍不收敛时，报出时间、步号和残差（这里用一个离谱的大步长逼它失败）
+        from openrod.mechanics import NewtonFailure
+        args = list(example("fixed", 8))
+        grip = args[8]
+
+        def teleport(t):
+            # 竿底在 0.01 s 后瞬间转 3 rad，任何步长都追不上
+            g = grip(t)
+            if t > 0.01:
+                g[0, 2] += 3.0
+            return g
+
+        args[8] = teleport
+        with self.assertRaises(NewtonFailure) as ctx:
+            simulate(*args, dt=0.002, end=0.04)
+        err = ctx.exception
+        self.assertIsNotNone(err.step)
+        self.assertTrue(np.isfinite(err.residual))
+
     def test_hard_whip_with_coarse_step_completes(self):
         # 回归：台钓模板 10 g 坠、0.25 s 内挥 60°、步长 0.5 ms，线绷紧瞬间牛顿迭代发散。
         # 现在不收敛的步会自动对半拆小重算，结果仍按整步输出

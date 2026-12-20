@@ -12,6 +12,15 @@ Nodes (x,y,theta), payload (x,y), spool payout s. All positions absolute.
 import numpy as np
 
 
+class NewtonFailure(ArithmeticError):
+    """Newton iterations did not converge (after step splitting, if any)."""
+
+    def __init__(self, t, h, residual, depth=0, step=None):
+        self.t, self.h, self.residual, self.depth, self.step = t, h, residual, depth, step
+        super().__init__(f"Newton did not converge at t={t:.6g} s (step {step}, dt={h:.3g} s, "
+                         f"split depth {depth}, residual {residual:.3g})")
+
+
 def basis(q):
     """由角度 q 构造局部正交基。
 
@@ -502,7 +511,7 @@ def simulate(
                 return q, v, acc, f, U, ten, curv, pv, vg
             # 求解线性方程并更新 q
             q[free] -= np.linalg.solve(H[free, free], R[free])
-        raise ArithmeticError((t, np.max(abs(R[free]))))
+        raise NewtonFailure(t, h, float(np.max(abs(R[free]))))
 
     acc_log = dict(work=0.0, loss=0.0, power=0.0, last=0.0, vis=0.0)
 
@@ -517,16 +526,21 @@ def simulate(
         acc_log.update(power=p, last=v[-1], vis=pv)
         return reaction, p
 
-    def advance(state, t0, h, free, depth):
-        """Step from t0 to t0 + h; if Newton fails, retry as two half steps (up to 1/16 dt)."""
+    def advance(state, t0, t1, free, depth):
+        """Step from t0 to t1; if Newton fails, retry as two half steps (up to 1/16 dt).
+
+        The end time is passed in, not rebuilt as t0 + h, so unsplit steps see exactly i * dt.
+        """
         q, v, acc, old = state
+        h = t1 - t0
         try:
-            q, v, acc, f, U, ten, curv, pv, vg = solve(q, v, acc, old, t0 + h, h, free, False)
-        except (ArithmeticError, np.linalg.LinAlgError):
+            q, v, acc, f, U, ten, curv, pv, vg = solve(q, v, acc, old, t1, h, free, False)
+        except (NewtonFailure, np.linalg.LinAlgError) as err:
             if depth >= 4:
-                raise
-            mid = advance(state, t0, h / 2, free, depth + 1)
-            return advance(mid[:4], t0 + h / 2, h / 2, free, depth + 1)
+                raise NewtonFailure(t1, h, getattr(err, "residual", float("nan")), depth) from err
+            tm = (t0 + t1) / 2
+            mid = advance(state, t0, tm, free, depth + 1)
+            return advance(mid[:4], tm, t1, free, depth + 1)
         reaction, p = tally(acc, f, v, vg, pv, h)
         return q, v, acc, f.copy(), f, U, ten, curv, reaction, p, vg
 
@@ -538,13 +552,14 @@ def simulate(
         try:
             if i:
                 # 牛顿迭代不收敛时自动把这一步拆成两半再算（最多拆到 1/16 步长），结果仍只在整步时刻输出
-                q, v, acc, old, f, U, ten, curv, reaction, p, vg = advance(state, t - dt, dt, free, 0)
+                q, v, acc, old, f, U, ten, curv, reaction, p, vg = advance(state, (i - 1) * dt, t, free, 0)
             else:
                 q, v, acc, f, U, ten, curv, pv, vg = solve(*state, t, dt, free, True)
                 reaction, p = tally(acc, f, v, vg, pv, 0.0)
                 old = f.copy()
-        except (ArithmeticError, np.linalg.LinAlgError) as err:
-            raise ArithmeticError((i, t, str(err))) from err
+        except (NewtonFailure, np.linalg.LinAlgError) as err:
+            raise NewtonFailure(t, dt, getattr(err, "residual", float("nan")),
+                                getattr(err, "depth", 0), step=i) from err
         # 解锁瞬间：线盘初始加速度取线对放线自由度的广义力（与之后积分用的方程一致；
         # 常刚度时等于张力，变刚度时为 T + T²/(2EA)）。此刻线杯速度为 0，没有制动力。
         if i == unlock_step:
