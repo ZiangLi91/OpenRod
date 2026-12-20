@@ -192,6 +192,8 @@ def cable(q, ids, rest, k, axial=None):
     # 记 a = ∂ℓ/∂q（路径长度的梯度），对 (ℓ, s) 两个变量求一、二阶偏导：
     #   U_ℓ = EA e/Lf = 张力 T，U_s = -T (1 + e/(2Lf))
     #   U_ℓℓ = EA/Lf，U_ℓs = -(EA/Lf)(1 + e/Lf)，U_ss = (EA/Lf)(1 + e/Lf)^2
+    if isinstance(axial, bool) or not np.isfinite(axial) or axial <= 0:
+        raise ValueError("line EA must be positive and finite")
     Lf = rest + q[-1]
     if Lf <= 0:
         raise ValueError("free line length must stay positive")
@@ -203,9 +205,8 @@ def cable(q, ids, rest, k, axial=None):
     es = np.zeros_like(q)
     es[-1] = 1
     grad = ten * a - ten * (1 + r / 2) * es
-    hess = (ten * H + stiff * np.outer(a, a)
-            - stiff * (1 + r) * (np.outer(a, es) + np.outer(es, a))
-            + stiff * (1 + r) ** 2 * np.outer(es, es))
+    direction = a - (1 + r) * es
+    hess = ten * H + stiff * np.outer(direction, direction)
     return grad, hess, 0.5 * ten * e, ten
 
 
@@ -362,6 +363,8 @@ def simulate(
     # 初始杆轴竖直向上（theta = π/2）
     q[2:N:3] = np.pi / 2
     # 初始载荷 y 坐标：由鱼线静力平衡估算
+    if line_EA is not None and (isinstance(line_EA, bool) or not np.isfinite(line_EA) or line_EA <= 0):
+        raise ValueError("line EA must be positive and finite")
     k0 = k if line_EA is None else line_EA / rest
     q[-2] = L - (rest - (L if ids[0] == 0 else 0)) - m * 9.81 / k0
     v = q * 0
@@ -381,6 +384,9 @@ def simulate(
     # 检查解锁时刻是否与时间步对齐
     if np.isfinite(unlock) and abs(round(unlock / dt) * dt - unlock) > 1e-10:
         raise ValueError("align unlock to step")
+    # 用整数步号判断解锁，避免浮点时间比较的容差不一致
+    unlock_step = round(unlock / dt) if np.isfinite(unlock) else None
+    eps = np.finfo(float).eps
     rows = []
     states = []
     drive = []
@@ -389,7 +395,7 @@ def simulate(
     for i in range(round(end / dt) + 1):
         t = i * dt
         # 自由自由度切片：解锁前线盘自由度被约束（排除 -1），解锁后放开
-        free = slice(3, None if t > unlock + 1e-12 else -1)
+        free = slice(3, None if unlock_step is not None and i > unlock_step else -1)
         if i:
             # Newmark/HHT 预测步：由当前 q, v, acc 预测下一步 q 和 v
             pred = q + dt * v + dt**2 * (0.5 - beta) * acc
@@ -410,26 +416,26 @@ def simulate(
             f[-1] += brake * v[-1]
             # 残差 R = M*acc + (1-alpha)*f + alpha*old_f（HHT 加权）
             R = M @ acc + ((1 - alpha) * f + alpha * old if i else f)
-            # 收敛判据：自由自由度残差最大值 < 1e-7（N 或 N·m）。
-            # 网格很细时刚度很大，浮点舍入误差本身就可能超过 1e-7，
-            # 所以容差下限取「机器精度 × 刚度量级 × 坐标量级」，避免假性不收敛。
-            scale = np.abs(np.diag(H)[free]).max()
-            if i:
-                scale = (1 - alpha) * scale + np.diag(M)[free].max() / (dt**2 * beta)
-            tol = max(1e-7, 64 * np.finfo(float).eps * scale * max(1.0, np.abs(q).max()))
-            if np.max(abs(R[free])) < tol:
-                break
             if i:
                 # 切线刚度加上阻尼项和惯性项（HHT 有效刚度）
                 H[-1, -1] += gamma * brake / (dt * beta)
                 H = (1 - alpha) * H + M / (dt**2 * beta)
+            # 收敛判据：每个自由自由度的残差 ≤ 1e-7（N 或 N·m）。
+            # 网格很细时刚度很大，浮点舍入误差本身就可能超过 1e-7，所以逐行
+            # 估计舍入误差：8 × 机器精度 × Σ_j |K_eff[i, j]| × max(|q_j|, 1)，
+            # 只放宽确实很硬的那几行，不会让最硬的自由度决定其他自由度的容差。
+            Rf = R[free]
+            roundoff = 8 * eps * (np.abs(H[free, :]) @ np.maximum(np.abs(q), 1.0))
+            if np.all(np.abs(Rf) <= np.maximum(1e-7, roundoff)):
+                break
             # 求解线性方程并更新 q
             q[free] -= np.linalg.solve(H[free, free], R[free])
         else:
             raise ArithmeticError((i, t, np.max(abs(R[free]))))
-        # 解锁瞬间：线盘加速度由张力决定
-        if abs(t - unlock) < 1e-12:
-            acc[-1] = ten / spool_mass
+        # 解锁瞬间：线盘初始加速度取线对放线自由度的广义力（与之后积分用的方程一致；
+        # 常刚度时等于张力，变刚度时为 T + T²/(2EA)）。此刻线杯速度为 0，没有制动力。
+        if i == unlock_step:
+            acc[-1] = -f[-1] / spool_mass
         old = f.copy()
         # Instantaneous applied load at the prescribed butt, including inertia.
         # 握把处瞬时反力（含惯性项），用于计算输入功率

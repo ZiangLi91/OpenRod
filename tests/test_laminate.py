@@ -58,8 +58,43 @@ class TestLaminate(unittest.TestCase):
         Q90 = transformed(E1, E2, G12, nu12, 90.0)
         t = 0.001
         A, B, D = abd([t, t, t, t], [Q0, Q90, Q90, Q0])
-        scale = np.max(np.abs(A))
-        self.assertLess(np.max(np.abs(B)), 1e-9 * scale)
+        # B 的单位是 N，A 是 N/m，比较时乘总厚度
+        scale = np.max(np.abs(A)) * 4 * t
+        self.assertLess(np.max(np.abs(B)), 1e-12 * scale)
+
+    def test_abd_two_ply_unsymmetric(self):
+        # 两层等厚非对称铺层（内层 Q1、外层 Q2，中面 z=0）：
+        # A = t(Q1+Q2)，B = t²/2 (Q2−Q1)，D = t³/3 (Q1+Q2)；层序反过来 A、D 不变，B 反号
+        E1, E2, G12, nu12 = 140e9, 10e9, 5e9, 0.3
+        Q1 = transformed(E1, E2, G12, nu12, 0.0)
+        Q2 = transformed(E1, E2, G12, nu12, 90.0)
+        t = 0.001
+        A, B, D = abd([t, t], [Q1, Q2])
+        np.testing.assert_allclose(A, t * (Q1 + Q2), rtol=1e-12, atol=1e-12 * E1 * t)
+        np.testing.assert_allclose(B, t**2 / 2 * (Q2 - Q1), rtol=1e-12, atol=1e-12 * E1 * t**2)
+        np.testing.assert_allclose(D, t**3 / 3 * (Q1 + Q2), rtol=1e-12, atol=1e-12 * E1 * t**3)
+        self.assertGreater(np.abs(B).max(), 1e3)
+        A2, B2, D2 = abd([t, t], [Q2, Q1])
+        np.testing.assert_allclose(A2, A, rtol=1e-12)
+        np.testing.assert_allclose(B2, -B, rtol=1e-12, atol=1e-12 * E1 * t**2)
+        np.testing.assert_allclose(D2, D, rtol=1e-12)
+
+    def test_orthotropic_45_closed_form(self):
+        # 45° 单层的闭式解（工程剪应变）：
+        # Q̄11 = Q̄22 = (Q11+Q22+2Q12+4Q66)/4，Q̄12 = (Q11+Q22+2Q12−4Q66)/4，Q̄66 = (Q11+Q22−2Q12)/4，|Q̄16| = |Q̄26| = |Q11−Q22|/4
+        E1, E2, G12, nu12 = 140e9, 10e9, 5e9, 0.3
+        Q = transformed(E1, E2, G12, nu12, 0.0)
+        Q11, Q22, Q12, Q66 = Q[0, 0], Q[1, 1], Q[0, 1], Q[2, 2]
+        P = transformed(E1, E2, G12, nu12, 45.0)
+        tol = 1e-12 * E1
+        self.assertAlmostEqual(P[0, 0], (Q11 + Q22 + 2 * Q12 + 4 * Q66) / 4, delta=tol)
+        self.assertAlmostEqual(P[1, 1], P[0, 0], delta=tol)
+        self.assertAlmostEqual(P[2, 2], (Q11 + Q22 - 2 * Q12) / 4, delta=tol)
+        self.assertAlmostEqual(P[0, 1], (Q11 + Q22 + 2 * Q12 - 4 * Q66) / 4, delta=tol)
+        self.assertAlmostEqual(abs(P[0, 2]), abs(Q11 - Q22) / 4, delta=tol)
+        self.assertAlmostEqual(abs(P[1, 2]), abs(Q11 - Q22) / 4, delta=tol)
+        # 本仓库约定：正角度时 Q̄16 = (Q11 − Q22)/4（与 Jones 教材同号）
+        self.assertAlmostEqual(P[0, 2], (Q11 - Q22) / 4, delta=tol)
 
     def test_abd_single_ply(self):
         # 单层：A = Q*t，D = Q*t^3/12
@@ -117,6 +152,9 @@ class TestLaminate(unittest.TestCase):
             lapped["mu_kg_m"], base["mu_kg_m"] + rho * lap * t,
             delta=1e-10 * base["mu_kg_m"],
         )
+        for key in ("GA_N", "GJ_Nm2", "od_mm"):
+            self.assertAlmostEqual(lapped[key], base[key], delta=1e-10 * base[key])
+        self.assertGreater(lapped["j_kg_m"], base["j_kg_m"])
 
     def test_invalid_inputs_raise(self):
         # 非法输入抛 ValueError

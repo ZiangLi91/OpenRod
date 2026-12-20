@@ -161,11 +161,21 @@ def cast(case, *, include_path=False, include_drive=False):
         )
 
     rest = p["drop_m"] + (x[-1] / 1000 if mode == "lure" else 0)
+    # 鱼线二选一：line_EA_N（拉伸刚度 EA，N，随放线变软）或 line_N_m（常刚度 N/m）
+    line_EA = p.get("line_EA_N")
+    if line_EA is not None:
+        if isinstance(line_EA, bool) or not isinstance(line_EA, (int, float)) \
+                or not math.isfinite(line_EA) or line_EA <= 0:
+            raise ValueError("Invalid motion: line_EA_N")
+        line_k = 0.0
+    else:
+        line_k = p["line_N_m"]
+        if isinstance(line_k, bool) or not isinstance(line_k, (int, float)) or line_k <= 0:
+            raise ValueError("Invalid motion: line_N_m")
     if (
         min(
             T,
             p["drop_m"],
-            p["line_N_m"],
             p["payload_g"],
             p["dt_s"],
             p["end_s"],
@@ -173,8 +183,6 @@ def cast(case, *, include_path=False, include_drive=False):
         )
         <= 0
         or p["brake"] < 0
-        or ("line_EA_N" in p and not (isinstance(p["line_EA_N"], (int, float))
-                                      and math.isfinite(p["line_EA_N"]) and p["line_EA_N"] > 0))
     ):
         raise ValueError("Invalid motion")
     result = simulate(
@@ -182,7 +190,7 @@ def cast(case, *, include_path=False, include_drive=False):
         p["payload_g"] / 1000,
         ids,
         rest,
-        p["line_N_m"],
+        line_k,
         p["spool_g"] / 1000,
         p["brake"],
         p["release_s"] if mode == "lure" else np.inf,
@@ -190,7 +198,7 @@ def cast(case, *, include_path=False, include_drive=False):
         dt=p["dt_s"],
         end=p["end_s"],
         include_drive=include_drive,
-        line_EA=p.get("line_EA_N"),
+        line_EA=line_EA,
     )
     if include_path:
         return (*result, ids[:-1] // 3)
