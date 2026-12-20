@@ -156,6 +156,20 @@ class TestLaminate(unittest.TestCase):
             self.assertAlmostEqual(lapped[key], base[key], delta=1e-10 * base[key])
         self.assertGreater(lapped["j_kg_m"], base["j_kg_m"])
 
+    def test_thin_tube_matches_laminate_membrane_modulus(self):
+        # 薄壁极限：同心环「松弛」刚度应等于经典层合板理论的膜模量 E_x = 1/(h·(A⁻¹)₁₁)，
+        # 即 EA → E_x·2πRh，EI → E_x·πR³h（N_θ = N_xθ = 0 的长管）。用 [+45/−45/0]s 检验
+        E1, E2, G12, nu12 = 140e9, 10e9, 5e9, 0.3
+        angles = [45, -45, 0, 0, -45, 45]
+        Qs = [transformed(E1, E2, G12, nu12, a) for a in angles]
+        R, t = 0.5, 1e-5  # R/h ≈ 8000
+        h = t * len(angles)
+        A = abd([t] * len(angles), Qs)[0]
+        Ex = 1 / (h * np.linalg.inv(A)[0, 0])
+        res = section(R - h / 2, [(t, Q, 1.0, 0.0) for Q in Qs], 1.0)
+        self.assertAlmostEqual(res["EA_N"] / (Ex * 2 * math.pi * R * h), 1, delta=1e-6)
+        self.assertAlmostEqual(res["EI_Nm2"] / (Ex * math.pi * R**3 * h), 1, delta=1e-6)
+
     def test_invalid_inputs_raise(self):
         # 非法输入抛 ValueError
         with self.assertRaises(ValueError):
