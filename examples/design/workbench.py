@@ -23,7 +23,7 @@ from openrod.motion import pose_driver
 from openrod.design import cast, evaluate, build, tip_bend
 from openrod.manufacturing import plan, roll_layouts
 from openrod.search import scan, write_case
-from openrod.inverse import solve as inverse_solve
+from openrod.inverse import solve as inverse_solve, predict as inverse_predict
 
 HERE = Path(__file__).resolve().parent
 PRESETS = ("lure", "fixed")
@@ -216,6 +216,55 @@ def sweep(body, case):
     ])
 
 
+def check_targets(targets, L):
+    for t in targets:
+        if not isinstance(t, dict):
+            raise ValueError("目标格式不对")
+        if set(t) == {"mass_g"}:
+            number(t["mass_g"], 0.1, 5000, "目标竿重 g")
+            continue
+        if not {"load_g", "drop_mm"} <= set(t) <= {"load_g", "x_mm", "drop_mm"}:
+            raise ValueError("目标格式不对")
+        number(t["load_g"], 0.1, 5000, "挂重 g")
+        number(t["drop_mm"], 0.1, L, "下垂 mm")
+        if "x_mm" in t:
+            number(t["x_mm"], 1, L, "位置 mm")
+
+
+def bend_curves(case, loads, bare, gravity):
+    """Drop along the rod (arc length mm, drop mm) for each load, at most ~240 points each."""
+    if not isinstance(loads, list) or not 1 <= len(loads) <= 8:
+        raise ValueError("请给出 1–8 个挂重")
+    _, beam, rows, _ = build(case, bare=bare)
+    nodal = beam.M[1::3, 1::3].sum(0)
+    out = []
+    for load in loads:
+        number(load, 0.1, 5000, "挂重 g")
+        pts = tip_bend(rows, load * 9.81 / 1000, nodal if gravity else None)
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]
+        pick = np.unique(np.r_[np.linspace(0, len(s) - 1, min(len(s), 240)).round().astype(int), len(s) - 1])
+        out.append(dict(load_g=load, points=np.column_stack([s[pick], pts[pick, 1]]).round(3).tolist()))
+    return dict(curves=out, mass_g=float(nodal.sum() * 1000))
+
+
+def flags(body):
+    bare, gravity = body.get("bare", True), body.get("gravity", False)
+    if not isinstance(bare, bool) or not isinstance(gravity, bool):
+        raise ValueError("试件和自重选项格式不对")
+    return bare, gravity
+
+
+def curves(body, case):
+    bare, gravity = flags(body)
+    data = bend_curves(case, body["loads"], bare, gravity)
+    targets = body.get("targets", [])
+    if not isinstance(targets, list) or len(targets) > 12:
+        raise ValueError("最多 12 个目标")
+    check_targets(targets, case["design"]["length_mm"])
+    data["predicted"] = inverse_predict(case, targets, bare=bare, gravity=gravity).tolist() if targets else []
+    return data
+
+
 def inverse(body, case):
     """Fit chosen mandrel diameters and ply ends to static bend targets."""
     variables, targets = body["variables"], body["targets"]
@@ -226,11 +275,11 @@ def inverse(body, case):
     L = case["design"]["length_mm"]
     steps = {}
     for path, bounds in variables.items():
-        bits = path.split(".")
+        bits = path.split(".") if isinstance(path, str) else []
         if bits[:2] == ["design", "mandrel_mm"] and len(bits) == 3 and bits[2] in ("0", "1"):
             hi, steps[path] = 150, 0.01
         elif (len(bits) == 5 and bits[:2] == ["design", "plies"] and bits[3] == "span_mm"
-              and bits[2].isdigit() and int(bits[2]) < len(case["design"]["plies"])
+              and bits[2] in [str(i) for i in range(len(case["design"]["plies"]))]
               and bits[4] in ("0", "1")):
             hi, steps[path] = L, 1.0
         else:
@@ -239,26 +288,17 @@ def inverse(body, case):
             raise ValueError("范围应为两个数字")
         low = number(bounds[0], 0, hi, "范围下限")
         number(bounds[1], low, hi, "范围上限")
-    for t in targets:
-        if not isinstance(t, dict):
-            raise ValueError("目标格式不对")
-        if set(t) == {"mass_g"}:
-            number(t["mass_g"], 0.1, 5000, "目标竿重 g")
-            continue
-        if not set(t) <= {"load_g", "x_mm", "drop_mm"}:
-            raise ValueError("目标格式不对")
-        number(t["load_g"], 0.1, 5000, "挂重 g")
-        number(t["drop_mm"], 0.1, L, "下垂 mm")
-        if "x_mm" in t:
-            number(t["x_mm"], 1, L, "位置 mm")
-    gravity = body.get("gravity") is True
-    bare = body.get("bare") is True
+    check_targets(targets, L)
+    bare, gravity = flags(body)
     res = inverse_solve(
         dict(case=case, variables=variables, targets=targets, bare=bare,
              gravity=gravity, tol_mm=1.0, tol_g=0.5),
         validate_trial=validate, steps=steps,
     )
-    res.pop("case")
+    loads = sorted({t["load_g"] for t in targets if "load_g" in t} | set(body.get("loads", [])))
+    found = res.pop("case")
+    if loads:
+        res.update(bend_curves(found, loads[:8], bare, gravity))
     return res
 
 
@@ -337,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get_content_type() != "application/json":
             return self.json({"error": "仅接受本机 JSON 请求"}, HTTPStatus.FORBIDDEN)
-        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft", "/api/inverse"):
+        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft", "/api/inverse", "/api/curves"):
             return self.json({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -361,7 +401,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 data = {"/api/static": static, "/api/cast": cast_result,
                         "/api/sweep": lambda c: sweep(body, c),
-                        "/api/inverse": lambda c: inverse(body, c)}[self.path](case)
+                        "/api/inverse": lambda c: inverse(body, c),
+                        "/api/curves": lambda c: curves(body, c)}[self.path](case)
                 return self.json(data)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
             return self.json({"error": f"算不了这份设计：{exc}"}, HTTPStatus.UNPROCESSABLE_ENTITY)

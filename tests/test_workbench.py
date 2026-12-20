@@ -331,13 +331,36 @@ class InverseEndpoint(unittest.TestCase):
         for variables in ({"design.length_mm": [1000, 2000]},
                           {"design.plies.99.span_mm.1": [0, 10]},
                           {"design.plies.0.angle_deg": [0, 10]},
-                          {"design.mandrel_mm.0": [12, 8]}):
+                          {"design.mandrel_mm.0": [12, 8]},
+                          {"design.plies.02.span_mm.1": [800, 1980]},
+                          {"design.mandrel_mm.0": [10.001, 10.003]}):
             with self.assertRaises(ValueError):
                 workbench.inverse(dict(variables=variables,
                                        targets=[{"load_g": 100, "drop_mm": 280}]), self.case)
         with self.assertRaises(ValueError):
             workbench.inverse(dict(variables={"design.mandrel_mm.0": [8, 12]},
                                    targets=[{"load_g": 100, "drop_mm": 280, "extra": 1}]), self.case)
+
+
+class CurvesEndpoint(unittest.TestCase):
+    def test_curves_match_tip_bend(self):
+        case = workbench.validate(workbench.preset("lure")["case"])
+        data = workbench.curves(dict(loads=[100, 300], targets=[{"load_g": 100, "drop_mm": 5}]), case)
+        self.assertEqual([c["load_g"] for c in data["curves"]], [100, 300])
+        _, _, rows, _ = workbench.build(case, bare=True)
+        tip = workbench.tip_bend(rows, 0.1 * 9.81)[-1, 1]
+        self.assertAlmostEqual(data["curves"][0]["points"][-1][1], tip, places=2)
+        self.assertAlmostEqual(data["curves"][0]["points"][-1][0], case["design"]["length_mm"], places=2)
+        self.assertAlmostEqual(data["predicted"][0], tip, places=6)
+        self.assertLessEqual(len(data["curves"][0]["points"]), 241)
+        json.dumps(data, allow_nan=False)
+
+    def test_rejects_bad_requests(self):
+        case = workbench.validate(workbench.preset("lure")["case"])
+        for body in (dict(loads=[]), dict(loads=[0]), dict(loads=[100], bare="no"),
+                     dict(loads=list(range(1, 10))), dict(loads=[100], targets=[{"load_g": 1}])):
+            with self.assertRaises(ValueError):
+                workbench.curves(body, case)
 
 
 if __name__ == "__main__":

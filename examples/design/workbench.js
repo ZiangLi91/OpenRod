@@ -456,7 +456,7 @@ function lock(locked) {
   $("motion-inputs").inert = locked;
   $("searchout").inert = locked;
   $("inverse-area").inert = locked;
-  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","inverse","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
+  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","inverse","inv-preview","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
   $("calculate").textContent = locked ? "处理中…" : "计算竿体";
 }
 async function run(label, fn) {
@@ -677,6 +677,7 @@ function showStatic(result) {
   drawFinish();
   clearBend();
   needsStatic = false;
+  refreshBase();
   for (const id of ["metrics","blankStats","eiplot","flexplot","layoutplot"]) delete $(id).dataset.stale;
   const b=baseline.metrics, m=result.metrics;
   const steps=k=>result.stiffness.flatMap(row=>[[row[0],row[k]],[row[1],row[k]]]);
@@ -1100,107 +1101,372 @@ $("file").onchange=async ()=>{
   }catch(e){status(e.message,"error");}
 };
 // 反推设计：从静载下垂目标反推芯模直径和铺层起止位置
+// 图上横轴是沿竿身的位置（弧长），纵轴是向下的下垂，与求解器的目标定义一致。
+const invColors=["#08735c","#bb720e","#3a5fb0","#9b3d8f","#5d7d1e","#a33b3b","#2f7f8f","#7a5a2a"];
+const inv={targets:[],base:null,baseKey:"",candidate:null,result:null,fields:[],drag:null};
 function inverseVariables() {
   if (!current) return [];
   const d=current.design, L=d.length_mm, out=[];
   const [root,tip]=d.mandrel_mm;
-  out.push(["design.mandrel_mm.0","芯模根径 mm",root,+(root*.8).toFixed(2),+(Math.min(150,root*1.2)).toFixed(2),true]);
-  out.push(["design.mandrel_mm.1","芯模梢径 mm",tip,+(tip*.8).toFixed(2),+(tip*1.2).toFixed(2),true]);
+  out.push(["design.mandrel_mm.0","芯模根径 mm",root,+(root*.8).toFixed(2),+Math.min(150,root*1.2).toFixed(2),true,0.01]);
+  out.push(["design.mandrel_mm.1","芯模梢径 mm",tip,+(tip*.8).toFixed(2),+Math.min(150,tip*1.2).toFixed(2),true,0.01]);
   d.plies.forEach((ply,i)=>{
     const name="第 "+(i+1)+" 层"+(ply.role?"（"+ply.role+"）":"");
     const [a,b]=ply.span_mm;
-    if (a>0) out.push(["design.plies."+i+".span_mm.0",name+"起点 mm",a,0,L,false]);
-    if (b<L) out.push(["design.plies."+i+".span_mm.1",name+"终点 mm",b,0,L,false]);
+    out.push(["design.plies."+i+".span_mm.0",name+"起点 mm",a,0,L,false,1]);
+    out.push(["design.plies."+i+".span_mm.1",name+"终点 mm",b,0,L,false,1]);
   });
   return out;
 }
-let inverseFields=[];
+function invLoads() {
+  const extra=$("inv-load").valueAsNumber;
+  const loads=new Set(inv.targets.map(t=>t.load_g));
+  if (extra>0 && extra<=5000) loads.add(extra);
+  return [...loads].sort((a,b)=>a-b).slice(0,8);
+}
+function invColor(load) {
+  const loads=invLoads(), i=loads.indexOf(load);
+  return invColors[(i<0?0:i)%invColors.length];
+}
 function inverseEditor() {
   const host=$("inv-vars");
   host.replaceChildren();
   const make=()=>{
     const t=document.createElement("table"); t.className="invvars";
     const tr=t.createTHead().insertRow();
-    for (const h of ["参数","下限","上限"]) tr.append(el("th",h));
+    for (const h of ["参数","值","下限","上限"]) tr.append(el("th",h));
     return t;
   };
   const main=make(), more=make();
   const fold=document.createElement("details");
   fold.append(el("summary","更多：铺层起止位置"),more);
-  inverseFields=inverseVariables().map(([path,label,value,lo,hi,on])=>{
+  inv.fields=inverseVariables().map(([path,label,value,lo,hi,on,step])=>{
     const row=(path.includes("plies")?more:main).insertRow();
     const box=document.createElement("input"); box.type="checkbox"; box.checked=on;
-    const name=el("label"); name.append(box," "+label,el("small","（当前 "+value+"）"));
+    const name=el("label"); name.append(box," "+label);
     row.insertCell().append(name);
-    const inputs=[lo,hi].map((v,k)=>{
+    const inputs=[value,lo,hi].map((v,k)=>{
       const input=document.createElement("input");
       input.type="number"; input.step="any"; input.value=v;
-      input.setAttribute("aria-label",label+(k?"上限":"下限"));
+      input.setAttribute("aria-label",label+["值","下限","上限"][k]);
       row.insertCell().append(input);
       return input;
     });
-    return [path,label,box,...inputs];
+    return {path,label,box,value:inputs[0],low:inputs[1],high:inputs[2],original:value,step};
   });
-  host.append(main);
-  if (more.rows.length>1) host.append(fold);
+  host.append(main, fold);
+  if (!inv.targets.length && current) {
+    // 默认给两个竿尖目标：当前设计挂 100 g 和 300 g 的下垂，之后再拖
+    inv.targets=[];
+    inv.seed=true;
+  }
+  inv.base=null; inv.baseKey="";
+  invClear();
+  refreshBase();
+}
+function invClear(note) {
+  inv.result=null; inv.candidate=null;
   $("inverseout").replaceChildren();
   $("inverseempty").hidden=false;
+  if (note) $("inverseempty").querySelector("p").textContent=note;
+  drawInv();
 }
-function buildInverse() {
-  const targets=[];
+function invChanged() {
+  invClear("输入改过了，请重新反推或出图。");
+}
+function syncText() {
+  $("inv-targets").value=inv.targets.map(t=>[t.load_g, t.x_mm ?? "", +t.drop_mm.toFixed(1)].join(", ")).join("\n");
+}
+function readText() {
+  const out=[];
   const lines=$("inv-targets").value.split(/\n/).map(v=>v.trim()).filter(Boolean);
   for (const [i,line] of lines.entries()) {
     const f=line.split(/[,，\t]/).map(v=>v.trim());
     const load=Number(f[0]), drop=Number(f[2]);
     if (f.length!==3 || !f[0] || !f[2] || !(load>0) || !(drop>0) || (f[1] && !(Number(f[1])>0)))
       throw new Error("请检查目标第 "+(i+1)+" 行：挂重, 位置(可空), 下垂。");
-    const t={load_g:load,drop_mm:drop};
-    if (f[1]) t.x_mm=Number(f[1]);
-    targets.push(t);
+    out.push({load_g:load,x_mm:f[1]?Number(f[1]):null,drop_mm:drop});
   }
+  return out;
+}
+function invFlags() {
+  return {bare:$("inv-specimen").value==="bare",gravity:$("inv-gravity").checked};
+}
+function apiTargets() {
+  const targets=inv.targets.map(t=>{
+    const o={load_g:t.load_g,drop_mm:+t.drop_mm.toFixed(2)};
+    if (t.x_mm!=null) o.x_mm=t.x_mm;
+    return o;
+  });
   if ($("inv-mass").value!=="") {
     if (!$("inv-mass").validity.valid) throw new Error("目标竿重需填写有效数字。");
     targets.push({mass_g:$("inv-mass").valueAsNumber});
   }
-  if (!targets.length) throw new Error("请至少填写一行下垂目标或目标竿重。");
+  return targets;
+}
+async function refreshBase() {
+  if (!current || needsStatic) return drawInv();
+  const loads=invLoads();
+  if (!loads.length) return drawInv();
+  const key=JSON.stringify([version,loads,invFlags()]);
+  if (key===inv.baseKey) return drawInv();
+  inv.baseKey=key;
+  try {
+    const data=await get("/api/curves",{case:current,loads,...invFlags()});
+    if (key!==inv.baseKey) return;
+    inv.base=data;
+    if (inv.seed) {
+      inv.seed=false;
+      const L=current.design.length_mm;
+      for (const c of data.curves) if (c.load_g===100 || c.load_g===300 || data.curves.length===1)
+        inv.targets.push({load_g:c.load_g,x_mm:null,drop_mm:c.points.at(-1)[1]});
+      if (!inv.targets.length) inv.targets.push({load_g:loads[0],x_mm:null,drop_mm:data.curves[0].points.at(-1)[1]});
+      syncText();
+      if (inv.targets.some(t=>!loads.includes(t.load_g))) { inv.baseKey=""; return refreshBase(); }
+    }
+    drawInv();
+  } catch (e) { inv.baseKey=""; status(e.message,"error"); }
+}
+function curveAt(points, s) {
+  let lo=0, hi=points.length-1;
+  if (s>=points[hi][0]) return points[hi][1];
+  while (hi-lo>1) { const m=(lo+hi)>>1; if (points[m][0]<s) lo=m; else hi=m; }
+  const [a,ya]=points[lo], [b,yb]=points[hi];
+  return ya+(yb-ya)*(s-a)/(b-a);
+}
+function niceStep(range, count) {
+  const raw=range/count, p=10**Math.floor(Math.log10(raw));
+  return [1,2,2.5,5,10].map(m=>m*p).find(v=>v>=raw);
+}
+function drawInv() {
+  const host=$("inv-plot");
+  if (!current) return host.replaceChildren();
+  const L=current.design.length_mm;
+  const Wd=660, Ht=410, left=62, right=18, top=40, bottom=46, W=Wd-left-right, H=Ht-top-bottom;
+  const n=svg("inv-plot",Ht,"弯曲形状与目标点：横轴为沿竿身位置，纵轴为下垂");
+  const all=[...(inv.base?.curves||[]),...(inv.candidate?.curves||[])];
+  let yMax=Math.max(50,...all.map(c=>c.points.at(-1)[1]),...inv.targets.map(t=>t.drop_mm));
+  if (inv.drag) yMax=Math.max(yMax,inv.drag.yMax);
+  yMax*=1.12;
+  inv.view={L,yMax,left,top,W,H};
+  const X=x=>left+W*x/L, Y=y=>top+H*y/yMax;
+  // 参考网格
+  const xs=niceStep(L,8), ys=niceStep(yMax,6);
+  for (let x=0;x<=L+1e-9;x+=xs) {
+    svgNode(n,"path",{d:`M${X(x)} ${top}V${top+H}`,stroke:"#e2ebe5"});
+    svgNode(n,"text",{x:X(x),y:top+H+16,"text-anchor":"middle","font-size":11,fill:"#4f605a"},Math.round(x));
+  }
+  for (let y=0;y<=yMax+1e-9;y+=ys) {
+    svgNode(n,"path",{d:`M${left} ${Y(y)}H${left+W}`,stroke:"#e2ebe5"});
+    svgNode(n,"text",{x:left-7,y:Y(y)+4,"text-anchor":"end","font-size":11,fill:"#4f605a"},+y.toFixed(1));
+  }
+  // 未受力的竿（水平参考线）、竿尖线、配件位置
+  svgNode(n,"path",{d:`M${left} ${Y(0)}H${X(L)}`,stroke:"#41564d","stroke-width":2});
+  svgNode(n,"text",{x:left+6,y:Y(0)-6,"font-size":11,fill:"#41564d"},"未受力的竿（水平线）");
+  svgNode(n,"path",{d:`M${X(L)} ${top}V${top+H}`,stroke:"#9aa9a1","stroke-dasharray":"4 4"});
+  svgNode(n,"text",{x:X(L)-4,y:top-8,"text-anchor":"end","font-size":11,fill:"#4f605a"},"竿尖 "+L+" mm");
+  for (const part of current.design.parts||[]) for (const x of part.positions_mm||[]) {
+    const g=svgNode(n,"g");
+    svgNode(g,"path",{d:`M${X(x)} ${Y(0)-5}v10`,stroke:"#81968b","stroke-width":1.5});
+    svgNode(g,"title",{},part.id+" · "+x+" mm");
+  }
+  svgNode(n,"text",{x:left,y:14,"font-size":11,fill:"#4f605a"},"下垂 mm（向下为正）");
+  svgNode(n,"text",{x:left+W,y:Ht-8,"text-anchor":"end","font-size":11,fill:"#4f605a"},"沿竿身距竿底的位置 mm");
+  // 曲线：当前设计虚线，反推/预览设计实线
+  for (const [set,dash,width] of [[inv.base,"6 4",1.8],[inv.candidate,"",2.6]]) for (const c of set?.curves||[]) {
+    svgNode(n,"polyline",{fill:"none",stroke:invColor(c.load_g),"stroke-width":width,"stroke-dasharray":dash,
+      opacity:dash&&inv.candidate?0.55:1,points:c.points.map(([s,y])=>X(s)+","+Y(y)).join(" ")});
+    if (dash && inv.candidate) continue;
+    const end=c.points.at(-1);
+    svgNode(n,"text",{x:X(end[0])-10,y:Y(end[1])+16,"font-size":10,fill:invColor(c.load_g),"text-anchor":"end"},c.load_g+" g");
+  }
+  // 目标点和误差参考线
+  const ref=inv.candidate||inv.base;
+  inv.targets.forEach((t,i)=>{
+    const x=t.x_mm??L, color=invColor(t.load_g);
+    const curve=ref?.curves.find(c=>c.load_g===t.load_g);
+    if (curve) {
+      const y=curveAt(curve.points,x), diff=y-t.drop_mm;
+      svgNode(n,"path",{d:`M${X(x)} ${Y(y)}V${Y(t.drop_mm)}`,stroke:color,"stroke-dasharray":"2 3"});
+      if (Math.abs(diff)>=0.5) svgNode(n,"text",{x:X(x)-10,y:(Y(y)+Y(t.drop_mm))/2+4,"text-anchor":"end","font-size":10,fill:color},(diff>0?"+":"")+diff.toFixed(1));
+    }
+    svgNode(n,"path",{d:`M${left} ${Y(t.drop_mm)}H${X(x)}`,stroke:color,"stroke-dasharray":"1 4",opacity:.6});
+    const c=svgNode(n,"circle",{cx:X(x),cy:Y(t.drop_mm),r:7.5,fill:"#fff",stroke:color,"stroke-width":3,tabindex:0,class:"inv-point",
+      role:"slider","aria-label":`目标 ${i+1}：挂 ${t.load_g} g，${t.x_mm==null?"竿尖":t.x_mm+" mm 处"}，下垂 ${t.drop_mm.toFixed(1)} mm`});
+    c.dataset.index=i;
+    svgNode(c,"title",{},`挂 ${t.load_g} g · ${t.x_mm==null?"竿尖":t.x_mm+" mm"} · 下垂 ${t.drop_mm.toFixed(1)} mm`);
+  });
+  svgNode(n,"rect",{x:left,y:top,width:W,height:H,fill:"transparent",class:"inv-bg"}).parentNode.prepend(n.lastChild);
+  // 图例
+  const lg=svgNode(n,"g");
+  svgNode(lg,"path",{d:`M${left+W-250} ${14-4}h22`,stroke:"#41564d","stroke-dasharray":"6 4","stroke-width":1.8});
+  svgNode(lg,"text",{x:left+W-224,y:14,"font-size":10,fill:"#41564d"},"当前设计");
+  svgNode(lg,"path",{d:`M${left+W-168} ${14-4}h22`,stroke:"#41564d","stroke-width":2.6});
+  svgNode(lg,"text",{x:left+W-142,y:14,"font-size":10,fill:"#41564d"},"反推/预览");
+  svgNode(lg,"circle",{cx:left+W-80,cy:10,r:5,fill:"#fff",stroke:"#41564d","stroke-width":2});
+  svgNode(lg,"text",{x:left+W-70,y:14,"font-size":10,fill:"#41564d"},"目标点");
+}
+function svgPoint(evt) {
+  const svgEl=$("inv-plot").querySelector("svg"), pt=svgEl.createSVGPoint();
+  pt.x=evt.clientX; pt.y=evt.clientY;
+  const p=pt.matrixTransform(svgEl.getScreenCTM().inverse());
+  const {L,yMax,left,top,W,H}=inv.view;
+  return {s:(p.x-left)/W*L, y:(p.y-top)/H*yMax};
+}
+function placeTarget(t, s, y) {
+  const L=current.design.length_mm;
+  s=Math.max(1,Math.min(L,s)); y=Math.max(0.1,Math.min(L,y));
+  t.x_mm = s>=L-L*0.01 ? null : Math.round(s/5)*5;
+  t.drop_mm=Math.round(y*10)/10;
+}
+$("inv-plot").addEventListener("pointerdown",evt=>{
+  if (running || !inv.view) return;
+  const c=evt.target.closest(".inv-point");
+  if (c) {
+    evt.preventDefault();
+    inv.drag={index:+c.dataset.index,moved:false,yMax:inv.view.yMax/1.12,id:evt.pointerId};
+    $("inv-plot").setPointerCapture(evt.pointerId);
+    return;
+  }
+  if (!evt.target.closest(".inv-bg")) return;
+  const load=$("inv-load").valueAsNumber;
+  if (!(load>0 && load<=5000)) return status("请先填写 0.1–5000 g 的新点挂重。","error");
+  if (inv.targets.length>=11) return status("最多 11 个目标点。","error");
+  const {s,y}=svgPoint(evt), t={load_g:load};
+  placeTarget(t,s,y);
+  inv.targets.push(t);
+  syncText(); invChanged(); refreshBase();
+});
+$("inv-plot").addEventListener("pointermove",evt=>{
+  if (!inv.drag || evt.pointerId!==inv.drag.id) return;
+  const {s,y}=svgPoint(evt);
+  placeTarget(inv.targets[inv.drag.index],s,y);
+  inv.drag.moved=true;
+  drawInv();
+});
+function endDrag(evt) {
+  if (!inv.drag || evt.pointerId!==inv.drag.id) return;
+  const moved=inv.drag.moved;
+  inv.drag=null;
+  if (!moved) return;
+  syncText(); invChanged();
+  if ($("inv-auto").checked) runInverse();
+}
+$("inv-plot").addEventListener("pointerup",endDrag);
+$("inv-plot").addEventListener("pointercancel",endDrag);
+$("inv-plot").addEventListener("dblclick",evt=>{
+  const c=evt.target.closest(".inv-point");
+  if (!c || running) return;
+  inv.targets.splice(+c.dataset.index,1);
+  syncText(); invChanged(); refreshBase();
+});
+$("inv-plot").addEventListener("keydown",evt=>{
+  const c=evt.target.closest(".inv-point");
+  if (!c || running) return;
+  const t=inv.targets[+c.dataset.index], d=evt.shiftKey?10:1, L=current.design.length_mm;
+  const moves={ArrowUp:[0,-d],ArrowDown:[0,d],ArrowLeft:[-d,0],ArrowRight:[d,0]};
+  if (evt.key==="Delete"||evt.key==="Backspace") { inv.targets.splice(+c.dataset.index,1); syncText(); invChanged(); return; }
+  if (!moves[evt.key]) return;
+  evt.preventDefault();
+  const [ds,dy]=moves[evt.key];
+  placeTarget(t,(t.x_mm??L)+ds*5,t.drop_mm+dy);
+  syncText(); invChanged();
+  const again=$("inv-plot").querySelector(`.inv-point[data-index="${c.dataset.index}"]`);
+  if (again) again.focus();
+});
+function buildInverse() {
+  const targets=apiTargets();
+  if (!targets.length) throw new Error("请至少放一个目标点，或填写目标竿重。");
   const variables={};
-  for (const [path,label,box,low,high] of inverseFields) {
-    if (!box.checked) continue;
-    const a=low.valueAsNumber, b=high.valueAsNumber;
-    if (!Number.isFinite(a) || !Number.isFinite(b) || a>=b) throw new Error(label+"的范围不对：下限要小于上限。");
-    variables[path]=[a,b];
+  for (const f of inv.fields) {
+    if (!f.box.checked) continue;
+    const a=f.low.valueAsNumber, b=f.high.valueAsNumber;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a>=b) throw new Error(f.label+"的范围不对：下限要小于上限。");
+    variables[f.path]=[a,b];
   }
   if (!Object.keys(variables).length) throw new Error("请至少勾选一个可调参数。");
-  return {case:current,variables,targets,bare:$("inv-specimen").value==="bare",gravity:$("inv-gravity").checked};
+  return {case:current,variables,targets,loads:invLoads(),...invFlags()};
 }
-function showInverse(res, labels) {
+function changedValues() {
+  const changes={};
+  for (const f of inv.fields) {
+    const v=f.value.valueAsNumber;
+    if (!Number.isFinite(v)) throw new Error(f.label+"的值需填写数字。");
+    if (v!==f.original) changes[f.path]=v;
+  }
+  return changes;
+}
+function withChanges(changes) {
+  const candidate=structuredClone(current);
+  for (const [path,value] of Object.entries(changes)) {
+    const bits=path.split("."), leaf=bits.pop();
+    bits.reduce((obj,key)=>obj[key],candidate)[leaf]=value;
+  }
+  return candidate;
+}
+function showInverse(res, mode) {
   const host=$("inverseout");
   host.replaceChildren();
   $("inverseempty").hidden=true;
-  const head=res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g）。"
-                         : "没能完全凑到，下面是范围内最接近的设计。";
-  host.append(el("p",head));
-  if (res.unique===false) host.append(el("p","注意：这几个目标还不足以唯一确定所有勾选的参数，别的组合也能满足。想要更确定的答案，可以多加一个挂重或位置，或者加上竿重。","helper"));
-  if (res.at_bound.length) host.append(el("p","碰到范围边界的参数："+res.at_bound.map(p=>labels[p]||p).join("、")+"。放宽范围也许能更接近目标。","helper"));
-  const rows=res.targets.map((t,i)=>"mass_g" in t
-    ? ["竿重","—",t.mass_g+" g",res.start[i].toFixed(1)+" g",t.predicted.toFixed(1)+" g"]
-    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",res.start[i].toFixed(1)+" mm",t.predicted.toFixed(1)+" mm"]);
-  const t1=el("div"); host.append(t1);
-  table(t1,["挂重","位置 mm","目标","当前设计","反推设计"],rows);
-  const changes=Object.entries(res.changes).map(([p,v])=>{
-    const from=p.split(".").reduce((o,k)=>o?.[k],current);
-    return [labels[p]||p, from, v];
-  });
+  const labels=Object.fromEntries(inv.fields.map(f=>[f.path,f.label]));
+  if (mode==="solve") {
+    host.append(el("p",res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g）。"
+      : "没能完全凑到。下面是这次搜索找到的最佳方案"+(res.termination==="rounding"?"（按制造精度取整后略超容差）":"")+"。"));
+    if (res.underdetermined || !res.identifiable)
+      host.append(el("p","提示：目标点比勾选的参数少，或者在这个方案附近，这些目标还确定不了每个参数，可能有别的组合也差不多。想要更确定的答案，可以多放一个不同挂重或不同位置的点，或者填上竿重。","helper"));
+    if (!res.reached && res.at_bound.length) host.append(el("p","碰到范围边界的参数："+res.at_bound.map(p=>labels[p]||p).join("、")+"。放宽范围也许能更接近目标。","helper"));
+  } else host.append(el("p","按左边填的参数值画出的弯曲形状。"));
+  const tgt=apiTargets();
+  const L=current.design.length_mm;
+  const before=t=>{
+    if (mode==="solve") return null;
+    if ("mass_g" in t) return inv.base?.mass_g;
+    const c=inv.base?.curves.find(c=>c.load_g===t.load_g);
+    return c ? curveAt(c.points,t.x_mm??L) : undefined;
+  };
+  const fmt=(v,u)=>v==null||!Number.isFinite(v)?"—":v.toFixed(1)+" "+u;
+  const rows=tgt.map((t,i)=>"mass_g" in t
+    ? ["竿重","—",t.mass_g+" g",fmt(mode==="solve"?res.start[i]:before(t),"g"),fmt(res.predicted[i],"g")]
+    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",fmt(mode==="solve"?res.start[i]:before(t),"mm"),fmt(res.predicted[i],"mm")]);
+  if (rows.length) { const t1=el("div"); host.append(t1); table(t1,["挂重","位置 mm","目标","当前设计",mode==="solve"?"反推设计":"这组参数"],rows); }
+  host.append(el("p","这组参数的竿重："+res.mass_g.toFixed(1)+" g（"+($("inv-specimen").value==="bare"?"裸胚":"成品")+"）","helper"));
+  const changes=Object.entries(res.changes).filter(([p,v])=>v!==inv.fields.find(f=>f.path===p)?.original);
   const t2=el("div"); host.append(t2);
-  table(t2,["参数","当前","反推"],changes);
-  host.append(button("采用这个设计",()=>applyChanges(res.changes,"反推设计")));
+  table(t2,["参数","当前","新值"],changes.length?changes.map(([p,v])=>[labels[p]||p,inv.fields.find(f=>f.path===p).original,v]):[["参数没有变化","",""]]);
+  if (changes.length) host.append(button("采用这个设计",()=>applyChanges(Object.fromEntries(changes),mode==="solve"?"反推设计":"预览设计")));
 }
-$("inverse").onclick=()=>current&&run("正在反推设计…",async live=>{
-  const job=buildInverse();
-  const labels=Object.fromEntries(inverseFields.map(([p,l])=>[p,l]));
-  const res=await get("/api/inverse",job);
-  if(live()){showInverse(res,labels);status(res.reached?"反推完成。":"反推完成，但没能完全满足目标。");}
+function runInverse() {
+  if (!current) return;
+  run("正在反推设计…",async live=>{
+    invClear();
+    const job=buildInverse();
+    const res=await get("/api/inverse",job);
+    if(!live()) return;
+    res.predicted=res.targets.map(t=>t.predicted);
+    inv.result=res; inv.candidate={curves:res.curves||[]};
+    for (const f of inv.fields) if (f.path in res.changes) f.value.value=res.changes[f.path];
+    showInverse(res,"solve"); drawInv();
+    status(res.reached?"反推完成。":"反推完成，但没能完全满足目标。");
+  });
+}
+$("inverse").onclick=runInverse;
+$("inv-preview").onclick=()=>current&&run("正在按这些值计算弯曲…",async live=>{
+  invClear();
+  const changes=changedValues();
+  const data=await get("/api/curves",{case:withChanges(changes),loads:invLoads(),targets:apiTargets(),...invFlags()});
+  if(!live()) return;
+  inv.candidate=data;
+  showInverse({...data,changes},"preview"); drawInv();
+  status("已按这些值画出弯曲形状。");
 });
+$("inv-targets").oninput=()=>{
+  try { inv.targets=readText(); invChanged(); refreshBase(); } catch(e) { status(e.message,"error"); }
+};
+for (const id of ["inv-specimen","inv-gravity"]) $(id).addEventListener("change",()=>{ invChanged(); refreshBase(); });
+$("inv-mass").addEventListener("input",invChanged);
+$("inv-load").addEventListener("change",refreshBase);
+$("inv-vars").addEventListener("input",invChanged);
+$("inv-vars").addEventListener("change",invChanged);
 showPage(location.hash.slice(1),false);
 const finishDefaults = {hoodMode:"manual",hoodBore:18.2,boreTol:0.05,shaftOD:18,shaftTol:0.05,hoodDensity:2.7,paint:"#25443f",trim:"#bc743e",grip:"cork",gripMass:0,hoodMass:0,gripDiameter:23,gripLength:135,hoodLength:28,hoodDiameter:23};
 function loadFinish() {

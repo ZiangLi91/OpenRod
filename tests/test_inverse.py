@@ -47,7 +47,8 @@ class Recover(unittest.TestCase):
         targets = targets_for(apply(CASE, TRUE), shape)
         res = solve(dict(case=CASE, variables=VARS, targets=targets, tol_mm=0.2, tol_g=0.05))
         self.assertTrue(res["reached"])
-        self.assertTrue(res["unique"])
+        self.assertTrue(res["identifiable"])
+        self.assertEqual(res["termination"], "reached")
         self.assertAlmostEqual(res["changes"]["design.mandrel_mm.0"], 9.0, delta=0.02)
         self.assertAlmostEqual(res["changes"]["design.mandrel_mm.1"], 1.7, delta=0.02)
         self.assertAlmostEqual(res["changes"]["design.plies.2.span_mm.1"], 1200, delta=5)
@@ -61,7 +62,8 @@ class Recover(unittest.TestCase):
         targets = targets_for(apply(CASE, TRUE), [{"load_g": 200}])
         res = solve(dict(case=CASE, variables=VARS, targets=targets))
         self.assertTrue(res["reached"])
-        self.assertFalse(res["unique"])
+        self.assertFalse(res["identifiable"])
+        self.assertTrue(res["underdetermined"])
 
     def test_unreachable_stops_at_bound(self):
         # Far stiffer than any design within bounds.
@@ -77,6 +79,26 @@ class Recover(unittest.TestCase):
         self.assertTrue(res["reached"])
         self.assertEqual(len(res["history"]), 1)
         self.assertAlmostEqual(res["changes"]["design.mandrel_mm.0"], 10)
+
+
+class Rounding(unittest.TestCase):
+    def test_snaps_inside_unaligned_bounds(self):
+        res = solve(dict(case=CASE, variables={"design.mandrel_mm.0": [10.001, 10.013]},
+                         targets=[{"load_g": 200, "drop_mm": 50}]),
+                    steps={"design.mandrel_mm.0": 0.01})
+        self.assertEqual(res["changes"]["design.mandrel_mm.0"], 10.01)
+        self.assertFalse(res["reached"])
+        self.assertIn(res["termination"], ("stalled", "max_iter"))
+
+    def test_rounded_prediction_is_reevaluated(self):
+        targets = targets_for(apply(CASE, TRUE), [{"load_g": 100}, {"load_g": 300}, {"mass_g": 1}])
+        res = solve(dict(case=CASE, variables=VARS, targets=targets, tol_mm=2, tol_g=0.5),
+                    steps={"design.plies.2.span_mm.1": 1.0, "design.mandrel_mm.0": 0.01,
+                           "design.mandrel_mm.1": 0.01})
+        again = predict(res["case"], targets)
+        for t, v in zip(res["targets"], again):
+            self.assertAlmostEqual(t["predicted"], v, places=9)
+        self.assertEqual(res["changes"]["design.plies.2.span_mm.1"] % 1, 0)
 
 
 class Validation(unittest.TestCase):
@@ -99,10 +121,20 @@ class Validation(unittest.TestCase):
             self.job(targets=[{"load_g": 200, "drop_mm": 5, "x_mm": 0}]),
             self.job(targets=[{"mass_g": 0}]),
             self.job(tol_mm=0),
+            self.job(targets=[{"mass_g": 100, "load_g": 200, "drop_mm": 30}]),
+            self.job(targets=[{"load_g": 200, "drop_mm": 30, "extra": 1}]),
+            self.job(targets=["200, 30"]),
+            self.job(variables={"design.plies.02.span_mm.1": [800, 1900]}),
+            self.job(bare="yes"),
         ]
         for j in bad:
             with self.assertRaises(ValueError, msg=str(j)[:200]):
                 check(j)
+
+    def test_off_grid_bounds(self):
+        with self.assertRaises(ValueError):
+            check(self.job(variables={"design.mandrel_mm.0": [10.001, 10.003]}),
+                  {"design.mandrel_mm.0": 0.01})
 
     def test_position_beyond_tip(self):
         with self.assertRaises(ValueError):

@@ -6,12 +6,15 @@ The bend is the large-deflection solution from ``tip_bend``. Variables are
 explicit ``design.*`` fields with lower and upper bounds, the same paths that
 ``search`` uses. The solver is a bounded Levenberg-Marquardt on relative drop
 errors, with a weak pull towards the starting design so that an
-underdetermined job returns the nearest design that fits.
+underdetermined job tends to stay close to the starting design. The search
+is local: it returns the best design it found, not a proven global optimum.
 """
 
 import argparse
+import itertools
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +40,15 @@ def drop_at(points, x_mm):
     return float(np.interp(x_mm, s, points[:, 1]))
 
 
-def check(job):
+INDEX = re.compile(r"0|[1-9][0-9]*")
+DROP_KEYS = {"load_g", "drop_mm", "x_mm"}
+
+
+def _positive(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+
+
+def check(job, steps=None):
     case = job["case"]
     if case.get("schema") != 1:
         raise ValueError("Unknown design schema")
@@ -47,35 +58,50 @@ def check(job):
     for path, bounds in variables.items():
         if not path.startswith("design."):
             raise ValueError("Only design fields may vary")
-        value = _get(case, path)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        node = case
+        for key in path.split("."):
+            if isinstance(node, list):
+                # One spelling per list index, so two paths never alias one field.
+                if not INDEX.fullmatch(key):
+                    raise ValueError(f"Invalid list index in {path}")
+                node = node[int(key)]
+            else:
+                node = node[key]
+        if isinstance(node, bool) or not isinstance(node, (int, float)) or not math.isfinite(node):
             raise ValueError(f"Not a number: {path}")
         if (not isinstance(bounds, list) or len(bounds) != 2
                 or not all(isinstance(b, (int, float)) and not isinstance(b, bool)
                            and math.isfinite(b) for b in bounds)
                 or not bounds[0] < bounds[1]):
             raise ValueError(f"Invalid bounds: {path}")
+        if steps and path in steps and _grid(bounds, steps[path])[0] > _grid(bounds, steps[path])[1]:
+            raise ValueError(f"No value on the {steps[path]:g} step within the bounds of {path}")
     targets = job.get("targets")
     if not isinstance(targets, list) or not targets:
         raise ValueError("No targets")
     for t in targets:
+        if not isinstance(t, dict):
+            raise ValueError("Target must be an object")
         if set(t) == {"mass_g"}:
-            v = t["mass_g"]
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            if not _positive(t["mass_g"]):
                 raise ValueError("Invalid target mass_g")
             continue
-        for key in ("load_g", "drop_mm"):
-            v = t.get(key)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        if not {"load_g", "drop_mm"} <= set(t) <= DROP_KEYS:
+            raise ValueError("A target is either {mass_g} or {load_g, drop_mm[, x_mm]}")
+        for key in t:
+            if not _positive(t[key]):
                 raise ValueError(f"Invalid target {key}")
-        x = t.get("x_mm")
-        if x is not None and (isinstance(x, bool) or not isinstance(x, (int, float))
-                              or not math.isfinite(x) or x <= 0):
-            raise ValueError("Invalid target x_mm")
     for key in ("tol_mm", "tol_g"):
-        tol = job.get(key, 1.0)
-        if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not math.isfinite(tol) or tol <= 0:
+        if not _positive(job.get(key, 1.0)):
             raise ValueError(f"Invalid {key}")
+    for key in ("bare", "gravity"):
+        if key in job and not isinstance(job[key], bool):
+            raise ValueError(f"{key} must be true or false")
+
+
+def _grid(bounds, step):
+    """Integer index range k with k*step inside the bounds."""
+    return math.ceil(bounds[0] / step - 1e-9), math.floor(bounds[1] / step + 1e-9)
 
 
 def predict(case, targets, *, bare=True, gravity=False):
@@ -97,21 +123,27 @@ def predict(case, targets, *, bare=True, gravity=False):
 
 
 def solve(job, *, max_iter=40, validate_trial=None, steps=None):
-    """Fit the targets. ``steps`` maps a path to a rounding step applied to the answer."""
-    check(job)
+    """Fit the targets with a local bounded Levenberg-Marquardt search.
+
+    ``steps`` maps a path to a manufacturing step. The answer is snapped to
+    that grid inside the bounds and re-evaluated. Residuals are scaled by the
+    tolerances, so "every target within tolerance" is what the cost measures.
+    """
+    check(job, steps)
     case, targets = job["case"], job["targets"]
     bare = job.get("bare", True)
     gravity = job.get("gravity", False)
-    tol = job.get("tol_mm", 1.0)
+    steps = steps or {}
     paths = list(job["variables"])
     lo = np.array([job["variables"][p][0] for p in paths], float)
     hi = np.array([job["variables"][p][1] for p in paths], float)
     span = hi - lo
     want = np.array([t.get("drop_mm", t.get("mass_g")) for t in targets], float)
-    tols = np.array([tol if "drop_mm" in t else job.get("tol_g", 1.0) for t in targets])
+    tols = np.array([job.get("tol_mm", 1.0) if "drop_mm" in t else job.get("tol_g", 1.0)
+                     for t in targets], float)
     start = np.array([_get(case, p) for p in paths], float)
     u0 = np.clip((start - lo) / span, 0, 1)
-    pull = 1e-3
+    pull = 1e-3  # weak preference for the starting design
 
     def design(u):
         trial = apply(case, {p: float(v) for p, v in zip(paths, lo + span * u)})
@@ -122,36 +154,46 @@ def solve(job, *, max_iter=40, validate_trial=None, steps=None):
     def residual(u):
         try:
             got = predict(design(u), targets, bare=bare, gravity=gravity)
-        except (ValueError, KeyError, IndexError, np.linalg.LinAlgError):
+        except (ValueError, KeyError, IndexError, ArithmeticError, np.linalg.LinAlgError):
             return None, None
-        return np.r_[(got - want) / want, pull * (u - u0)], got
+        if not np.all(np.isfinite(got)):
+            return None, None
+        return np.r_[(got - want) / tols, pull * (u - u0)], got
+
+    def jacobian(u, r):
+        J = np.zeros((len(r), len(u)))
+        for j in range(len(u)):
+            for h in (1e-4, 1e-5):
+                for step in (h, -h):
+                    if not 0 <= u[j] + step <= 1:
+                        continue
+                    e = np.zeros_like(u)
+                    e[j] = step
+                    rj, _ = residual(u + e)
+                    if rj is not None:
+                        J[:, j] = (rj - r) / step
+                        break
+                else:
+                    continue
+                break
+        return J
+
+    def met(got):
+        return bool(np.all(np.abs(got - want) <= tols))
 
     u = u0.copy()
-    last_J = None
     r, got = residual(u)
     if r is None:
         raise ValueError("Starting design is invalid")
     cost = r @ r
     damp = 1e-2
     history = [dict(iteration=0, cost=cost, worst=float(np.max(np.abs(got - want) / tols)))]
-    h = 1e-4
+    termination = "max_iter"
     for it in range(1, max_iter + 1):
-        if np.all(np.abs(got - want) <= tols):
+        if met(got):
+            termination = "reached"
             break
-        J = np.empty((len(r), len(u)))
-        for j in range(len(u)):
-            step = h if u[j] + h <= 1 else -h
-            e = np.zeros_like(u)
-            e[j] = step
-            rj, _ = residual(u + e)
-            if rj is None:
-                rj, _ = residual(u - e)
-                step = -step
-            if rj is None:
-                J[:, j] = 0
-            else:
-                J[:, j] = (rj - r) / step
-        last_J = J
+        J = jacobian(u, r)
         g = J.T @ r
         A = J.T @ J
         improved = False
@@ -167,33 +209,51 @@ def solve(job, *, max_iter=40, validate_trial=None, steps=None):
             damp *= 4
         history.append(dict(iteration=it, cost=cost, worst=float(np.max(np.abs(got - want) / tols))))
         if not improved:
+            termination = "stalled"
             break
-    # Identifiability: do the targets pin down every variable?
-    # Rank of the target rows of the Jacobian, ignoring the weak pull.
-    if last_J is None:
-        unique = None
     else:
-        sv = np.linalg.svd(last_J[: len(targets)], compute_uv=False)
-        unique = bool(len(sv) == len(u) and sv[-1] > 1e-3 * sv[0])
+        if met(got):
+            termination = "reached"
+
+    # Snap to the manufacturing grid. Try the nearest grid point first, then
+    # its neighbours (floor/ceil per variable), and keep the best valid one.
     values = lo + span * u
-    if steps:
-        values = np.array([
-            min(max(round(round(v / steps[p]) * steps[p], 9), a), b) if p in steps else v
-            for p, v, a, b in zip(paths, values, lo, hi)
-        ])
-        rounded = (values - lo) / span
-        rr, rg = residual(rounded)
-        if rr is not None:
-            u, got = rounded, rg
-        else:
-            values = lo + span * u
-    result = design(u)
-    reached = bool(np.all(np.abs(got - want) <= tols))
+    snap = [j for j, p in enumerate(paths) if p in steps]
+    if snap:
+        options = []
+        for j in range(len(paths)):
+            if j not in snap:
+                options.append([values[j]])
+                continue
+            step = steps[paths[j]]
+            k0, k1 = _grid([lo[j], hi[j]], step)
+            near = min(max(round(values[j] / step), k0), k1)
+            ks = [near] + [k for k in (math.floor(values[j] / step), math.ceil(values[j] / step))
+                           if k0 <= k <= k1 and k != near]
+            options.append([round(k * step, 9) for k in ks])
+        best = None
+        for combo in itertools.islice(itertools.product(*options), 256):
+            uu = (np.array(combo) - lo) / span
+            rr, gg = residual(uu)
+            if rr is not None and (best is None or rr @ rr < best[0]):
+                best = (rr @ rr, uu, rr, gg, np.array(combo))
+            if best is not None and combo == tuple(o[0] for o in options) and met(gg):
+                break
+        if best is None:
+            raise ValueError("No valid design on the manufacturing grid near the answer")
+        _, u, r, got, values = best
+    # Local identifiability at the returned design (first order only).
+    J = jacobian(u, r)[: len(targets)]
+    sv = np.linalg.svd(J, compute_uv=False)
+    identifiable = bool(len(targets) >= len(paths) and sv[-1] > 1e-3 * sv[0] and sv[0] > 0)
+    reached = met(got)
     return dict(
         reached=reached,
-        case=result,
+        termination="reached" if reached else ("rounding" if termination == "reached" else termination),
+        case=design(u),
         changes={p: float(v) for p, v in zip(paths, values)},
-        unique=unique,
+        identifiable=identifiable,
+        underdetermined=len(targets) < len(paths),
         at_bound=[p for p, v in zip(paths, u) if v <= 1e-6 or v >= 1 - 1e-6],
         targets=[dict(t, predicted=float(p)) for t, p in zip(targets, got)],
         start=[float(v) for v in predict(case, targets, bare=bare, gravity=gravity)],
@@ -213,6 +273,6 @@ if __name__ == "__main__":
             print(f"mass  target {t['mass_g']:.1f}  start {s:.1f}  now {t['predicted']:.1f} g")
         else:
             print(f"{t['load_g']:>7g} g  x={t.get('x_mm', 'tip')}  target {t['drop_mm']:.1f}  start {s:.1f}  now {t['predicted']:.1f} mm")
-    if res["unique"] is False:
-        print("note: these targets do not fix every variable; other designs fit too")
-    print("reached" if res["reached"] else "closest feasible", res["changes"], "at bound:", res["at_bound"])
+    if not res["identifiable"]:
+        print("note: near this answer the targets do not pin down every variable")
+    print("reached" if res["reached"] else "best found (" + res["termination"] + ")", res["changes"], "at bound:", res["at_bound"])

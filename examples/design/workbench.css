@@ -202,11 +202,17 @@ footer { padding:10px 0 15px; margin-top:12px; border-top:1px solid var(--line) 
 
 .invvars { width: 100%; border-collapse: collapse; margin: .4rem 0; table-layout: fixed; }
 .invvars th { text-align: left; font-weight: 600; font-size: .85em; padding: .2rem .3rem; }
-.invvars td { padding: .2rem .3rem; vertical-align: middle; }
-.invvars th:first-child { width: 58%; }
-.invvars label { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; margin: 0; white-space: normal; overflow-wrap: anywhere; }
+.invvars td { padding: .2rem .25rem; vertical-align: middle; }
+.invvars th:first-child { width: 46%; }
+.invvars label { display: flex; align-items: center; gap: .35rem; margin: 0; white-space: normal; overflow-wrap: anywhere; }
 .invvars input[type=checkbox] { width: 1rem; height: 1rem; flex: none; margin: 0; }
-.invvars input[type=number] { width: 100%; min-width: 0; box-sizing: border-box; }
+.invvars input[type=number] { width: 100%; min-width: 0; box-sizing: border-box; padding-left: 4px; padding-right: 2px; }
 #inv-targets { width: 100%; box-sizing: border-box; }
-.invvars small { color: #6b746f; flex-basis: 100%; padding-left: 1.35rem; }
 #inverse-area { margin-top: 1.5rem; }
+.inv-plot svg { touch-action: none; user-select: none; }
+.inv-point { cursor: grab; }
+.inv-point:focus { outline: none; stroke-width: 5; }
+.inv-bg { cursor: crosshair; }
+.inv-buttons { display: flex; gap: .5rem; }
+.inv-buttons button { flex: 1; }
+.inv-plot polyline, .inv-plot path, .inv-plot text { pointer-events: none; }
