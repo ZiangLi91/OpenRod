@@ -207,6 +207,26 @@ class WorkbenchTest(unittest.TestCase):
                 self.assertEqual(result["metrics"], evaluate(case)[0])
                 self.assertEqual(result["curve"][-1][0], case["design"]["length_mm"])
 
+    def test_optional_line_guide_and_damping_fields(self):
+        # 工作台的可选字段：留空（null）等于不用；填了以后能算，超范围被拒绝
+        case = self.case
+        m, parts = case["motion"], case["catalog"]["parts"]
+        m.update(line_EA_N=None, rod_damping_ratio=None, guide_side=None, end_s=0.05)
+        for spec in parts.values():
+            spec["ring_height_mm"] = None
+        plain = workbench.cast_result(workbench.validate(case))
+        m.update(line_EA_N=260.0, rod_damping_ratio=0.01, guide_side="below")
+        parts["kl16"]["ring_height_mm"] = 22
+        parts["dps"]["reel_height_mm"] = 70
+        tuned = workbench.cast_result(workbench.validate(case))
+        self.assertNotEqual(plain["trace"], tuned["trace"])
+        for key, bad in (("line_EA_N", -1), ("rod_damping_ratio", 0.9), ("guide_side", "left")):
+            with self.subTest(key=key):
+                broken = deepcopy(case)
+                broken["motion"][key] = bad
+                with self.assertRaises(ValueError):
+                    workbench.validate(broken)
+
     def test_diameter_changes_mass_and_compliance(self):
         first = workbench.static(self.case)["metrics"]
         self.case["design"]["mandrel_mm"][0] += .5

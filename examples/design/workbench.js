@@ -324,6 +324,8 @@ function editor(fresh = false) {
     field(dims,"类别",p.kind,v=>{p.kind=v;seatFields.hidden=v!=="seat";},{choices:[["seat","轮座"],["guide","导环"],["tip","顶环"],["other","其他"]],id:key+"-kind"});
     field(dims,"安装孔径 mm（可空）",p.bore_mm,v=>p.bore_mm=v,{id:key+"-bore"});
     field(dims,"安装质量 g",p.mass_g,v=>p.mass_g=v,{id:`mass-${key}`});
+    if(p.kind==="seat") field(seatFields,"渔轮出线高度 mm（可空）",p.reel_height_mm,v=>p.reel_height_mm=v,{id:key+"-reel-height"});
+    else field(dims,"导环中心高度 mm（可空）",p.ring_height_mm,v=>p.ring_height_mm=v,{id:key+"-ring-height"});
     field(box,"质量依据",p.mass_basis,v=>p.mass_basis=v,{text:true,id:key+"-mass-basis"});
     field(box,"装配备注",p.review,v=>p.review=v,{text:true});
     const spans = grid(box,true);
@@ -348,6 +350,9 @@ function editor(fresh = false) {
     ["line_N_m","线等效刚度 N/m"],["dt_s","时间步长 s"],["end_s","计算时长 s"],
     ...(p.mode === "lure" ? [["spool_g","线杯等效质量 g"],["brake","线杯阻尼"],["release_s","放线时间 s"]] : [])
   ]) field(more,t,p[k],v=>p[k]=v,{id:`motion-${k}`,scope:"motion"});
+  field(more,"线拉伸刚度 EA N（可空，填了线随放线变软）",p.line_EA_N,v=>p.line_EA_N=v,{id:"motion-line_EA_N",scope:"motion"});
+  field(more,"竿身一阶阻尼比（可空，如 0.01）",p.rod_damping_ratio,v=>p.rod_damping_ratio=v,{id:"motion-rod_damping_ratio",scope:"motion"});
+  if (p.mode === "lure") field(more,"导环朝向",p.guide_side ?? "below",v=>p.guide_side=v,{choices:[["below","竿下方（纺车）"],["above","竿上方（枪柄）"]],id:"motion-guide_side",scope:"motion"});
   const posePanel=panel(motionRoot,"自定义挥竿动作","poses",p.poses ? new Set(["poses"]) : new Set());
   posePanel.append(el("p","每行依次为时间 s、竿底向右 mm、竿底向上 mm、从竖直顺时针转角 °。首行全为零，末帧后保持姿态。","helper"));
   const input=el("textarea");

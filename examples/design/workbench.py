@@ -120,6 +120,9 @@ def validate(case):
         if spec.get("bore_mm") is not None:
             number(spec["bore_mm"], .01, 200, "安装孔径")
         number(spec["mass_g"], 0, 1000, "配件质量")
+        for key, hi, label in (("ring_height_mm", 200, "导环高度"), ("reel_height_mm", 300, "渔轮出线高度")):
+            if spec.get(key) is not None:
+                number(spec[key], 0, hi, label)
         for x in row["positions_mm"]:
             breaks.add(number(x, 0, L, "配件位置"))
     for a, b, extra in reinforcements(case):
@@ -137,6 +140,12 @@ def validate(case):
         ("end_s", .01, 3),
     ):
         number(p[k], lo, hi, k)
+    if p.get("line_EA_N") is not None:
+        number(p["line_EA_N"], .01, 1e6, "线拉伸刚度 EA")
+    if p.get("rod_damping_ratio") is not None:
+        number(p["rod_damping_ratio"], 0, .5, "竿身阻尼比")
+    if p.get("guide_side") not in (None, "below", "above"):
+        raise ValueError("导环朝向无效")
     if "poses" in p:
         pose_driver(p)
     if p["end_s"] / p["dt_s"] > 6000:

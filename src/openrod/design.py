@@ -149,14 +149,14 @@ def cast(case, *, include_path=False, include_drive=False):
         ids = np.array([beam.N - 3, beam.N])
     # 导环高度：catalog 里配件的 ring_height_mm 是导环中心到竿轴的距离（可选，缺省 0）。
     # motion.guide_side 为 below（纺车竿，导环在竿下方，默认）或 above（枪柄竿，导环在上方）。
-    side = p.get("guide_side", "below")
+    side = p.get("guide_side") or "below"
     if side not in ("below", "above"):
         raise ValueError("guide_side must be below or above")
     sign = -1.0 if side == "below" else 1.0
     height = {}
     for a in parts:
         if a["kind"] in ("guide", "tip"):
-            h = case["catalog"]["parts"][a["part"]].get("ring_height_mm", 0)
+            h = case["catalog"]["parts"][a["part"]].get("ring_height_mm") or 0
             if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
                 raise ValueError("ring_height_mm must be a non-negative number")
             height[a["x_mm"]] = h
@@ -168,7 +168,7 @@ def cast(case, *, include_path=False, include_drive=False):
         reels = []
         for a in parts:
             if a["kind"] == "seat":
-                h = case["catalog"]["parts"][a["part"]].get("reel_height_mm", 0)
+                h = case["catalog"]["parts"][a["part"]].get("reel_height_mm") or 0
                 if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
                     raise ValueError("reel_height_mm must be a non-negative number")
                 if h:
@@ -228,7 +228,7 @@ def cast(case, *, include_path=False, include_drive=False):
     # 竿身材料阻尼（可选）：rod_damping_ratio 是一阶模态阻尼比 ζ₁（实测自由衰减得到），
     # 换成刚度比例阻尼的时间常数 tau = 2ζ₁/ω₁，ω₁ 取竿底固支的一阶频率。高阶模态阻尼按频率成正比增大。
     tau = None
-    if "rod_damping_ratio" in p:
+    if p.get("rod_damping_ratio") is not None:
         zeta = p["rod_damping_ratio"]
         if isinstance(zeta, bool) or not isinstance(zeta, (int, float)) or not math.isfinite(zeta) \
                 or not 0 <= zeta < 1:
