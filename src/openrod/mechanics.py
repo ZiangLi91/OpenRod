@@ -133,8 +133,13 @@ class Beam:
         return F, self.assemble(K), 0.5 * (strain * S).sum(), strain[:, 2]
 
 
-def cable(q, ids, rest, k):
-    """Line potential k/2 * positive_part(path_length - rest - payout)^2."""
+def cable(q, ids, rest, k, axial=None):
+    """Line potential k/2 * positive_part(path_length - rest - payout)^2.
+
+    With axial = EA (N) the stiffness follows the free line length L = rest + payout:
+    U = EA/(2L) * positive_part(path_length - L)^2, differentiated in full,
+    including the payout dependence of EA/L. k is then ignored.
+    """
     # 鱼线（无质量弹性线）的势能：k/2 * max(0, 路径长度 - 原长 - 放出量)^2
     # 即线只能受拉不能受压（松弛时势能为 0）。
     #
@@ -142,7 +147,8 @@ def cable(q, ids, rest, k):
     #   q：全局自由度向量（末尾元素 q[-1] 是线盘放出量 s）。
     #   ids：鱼线经过的导环节点自由度编号（每两个连续编号表示一个点的 x,y）。
     #   rest：鱼线原长（m）。
-    #   k：鱼线刚度（N/m）。
+    #   k：鱼线刚度（N/m），axial 为空时使用，全程不变。
+    #   axial：鱼线拉伸刚度 EA（N）。给出时刚度 = EA / 当前自由线长，放线越长线越软。
     #
     # 返回：
     #   g：势能对 q 的梯度（广义力），长度 len(q)。
@@ -179,8 +185,28 @@ def cable(q, ids, rest, k):
         i = ids[a : a + len(l), None] + np.arange(2)
         j = ids[b : b + len(l), None] + np.arange(2)
         H[i[:, :, None], j[:, None, :]] += s * D
-    # 梯度 = k*e*g，Hessian = k*(e*H + g g^T)，势能 = k/2*e^2，张力 = k*e
-    return k * e * g, k * (e * H + np.outer(g, g)), 0.5 * k * e**2, k * e
+    if axial is None:
+        # 梯度 = k*e*g，Hessian = k*(e*H + g g^T)，势能 = k/2*e^2，张力 = k*e
+        return k * e * g, k * (e * H + np.outer(g, g)), 0.5 * k * e**2, k * e
+    # 变刚度：自由线长 Lf = rest + s，U = EA e^2 / (2 Lf)。
+    # 记 a = ∂ℓ/∂q（路径长度的梯度），对 (ℓ, s) 两个变量求一、二阶偏导：
+    #   U_ℓ = EA e/Lf = 张力 T，U_s = -T (1 + e/(2Lf))
+    #   U_ℓℓ = EA/Lf，U_ℓs = -(EA/Lf)(1 + e/Lf)，U_ss = (EA/Lf)(1 + e/Lf)^2
+    Lf = rest + q[-1]
+    if Lf <= 0:
+        raise ValueError("free line length must stay positive")
+    stiff = axial / Lf
+    ten = stiff * e
+    r = e / Lf
+    a = g.copy()
+    a[-1] = 0
+    es = np.zeros_like(q)
+    es[-1] = 1
+    grad = ten * a - ten * (1 + r / 2) * es
+    hess = (ten * H + stiff * np.outer(a, a)
+            - stiff * (1 + r) * (np.outer(a, es) + np.outer(es, a))
+            + stiff * (1 + r) ** 2 * np.outer(es, es))
+    return grad, hess, 0.5 * ten * e, ten
 
 
 def example(kind, n):
@@ -286,7 +312,7 @@ def simulate(
     dt=0.00025,
     end=0.6,
     alpha=0.15,
-    *, include_drive=False,
+    *, include_drive=False, line_EA=None,
 ):
     """用 HHT-alpha 时间积分模拟鱼竿-鱼线-载荷系统。
 
@@ -304,6 +330,7 @@ def simulate(
         end：模拟总时长（s）。
         alpha：HHT-alpha 参数（正号约定，alpha=0 退化为 Newmark）。
         include_drive：是否额外返回驱动端反力等数据。
+        line_EA：鱼线拉伸刚度 EA（N）。给出时鱼线刚度随放线长度变化，此时 k 不再使用。
 
     返回：
         rows：时间历程数组，每行含时间、杆端位置、载荷位置、载荷速度、
@@ -335,14 +362,15 @@ def simulate(
     # 初始杆轴竖直向上（theta = π/2）
     q[2:N:3] = np.pi / 2
     # 初始载荷 y 坐标：由鱼线静力平衡估算
-    q[-2] = L - (rest - (L if ids[0] == 0 else 0)) - m * 9.81 / k
+    k0 = k if line_EA is None else line_EA / rest
+    q[-2] = L - (rest - (L if ids[0] == 0 else 0)) - m * 9.81 / k0
     v = q * 0
     acc = q * 0
 
     def forces(z):
         """计算当前状态 z 下的总内力、切线刚度、总势能、张力和曲率。"""
         # 鱼线贡献
-        f, H, U, ten = cable(z, ids, rest, k)
+        f, H, U, ten = cable(z, ids, rest, k, line_EA)
         # 梁贡献
         F, K, E, curv = beam.response(z[:N])
         f[:N] += F
@@ -382,8 +410,14 @@ def simulate(
             f[-1] += brake * v[-1]
             # 残差 R = M*acc + (1-alpha)*f + alpha*old_f（HHT 加权）
             R = M @ acc + ((1 - alpha) * f + alpha * old if i else f)
-            # 收敛判据：自由自由度残差最大值 < 1e-7
-            if np.max(abs(R[free])) < 1e-7:
+            # 收敛判据：自由自由度残差最大值 < 1e-7（N 或 N·m）。
+            # 网格很细时刚度很大，浮点舍入误差本身就可能超过 1e-7，
+            # 所以容差下限取「机器精度 × 刚度量级 × 坐标量级」，避免假性不收敛。
+            scale = np.abs(np.diag(H)[free]).max()
+            if i:
+                scale = (1 - alpha) * scale + np.diag(M)[free].max() / (dt**2 * beta)
+            tol = max(1e-7, 64 * np.finfo(float).eps * scale * max(1.0, np.abs(q).max()))
+            if np.max(abs(R[free])) < tol:
                 break
             if i:
                 # 切线刚度加上阻尼项和惯性项（HHT 有效刚度）

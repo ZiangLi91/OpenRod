@@ -173,6 +173,8 @@ def cast(case, *, include_path=False, include_drive=False):
         )
         <= 0
         or p["brake"] < 0
+        or ("line_EA_N" in p and not (isinstance(p["line_EA_N"], (int, float))
+                                      and math.isfinite(p["line_EA_N"]) and p["line_EA_N"] > 0))
     ):
         raise ValueError("Invalid motion")
     result = simulate(
@@ -188,6 +190,7 @@ def cast(case, *, include_path=False, include_drive=False):
         dt=p["dt_s"],
         end=p["end_s"],
         include_drive=include_drive,
+        line_EA=p.get("line_EA_N"),
     )
     if include_path:
         return (*result, ids[:-1] // 3)
