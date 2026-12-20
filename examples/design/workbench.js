@@ -321,11 +321,14 @@ function editor(fresh = false) {
     seatFields.hidden=p.kind!=="seat";
     field(seatFields,"轮座全长 mm",p.seat_length_mm??100,v=>p.seat_length_mm=v,{id:key+"-length"});
     field(seatFields,"轮座外径 mm",p.seat_od_mm??20,v=>p.seat_od_mm=v,{id:key+"-od"});
-    field(dims,"类别",p.kind,v=>{p.kind=v;seatFields.hidden=v!=="seat";},{choices:[["seat","轮座"],["guide","导环"],["tip","顶环"],["other","其他"]],id:key+"-kind"});
+    const ringFields=grid(box);
+    const ringKinds=["guide","tip"];
+    ringFields.hidden=!ringKinds.includes(p.kind);
+    field(dims,"类别",p.kind,v=>{p.kind=v;seatFields.hidden=v!=="seat";ringFields.hidden=!ringKinds.includes(v);},{choices:[["seat","轮座"],["guide","导环"],["tip","顶环"],["other","其他"]],id:key+"-kind"});
     field(dims,"安装孔径 mm（可空）",p.bore_mm,v=>p.bore_mm=v,{id:key+"-bore"});
     field(dims,"安装质量 g",p.mass_g,v=>p.mass_g=v,{id:`mass-${key}`});
-    if(p.kind==="seat") field(seatFields,"渔轮出线高度 mm（可空）",p.reel_height_mm,v=>p.reel_height_mm=v,{id:key+"-reel-height"});
-    else field(dims,"导环中心高度 mm（可空）",p.ring_height_mm,v=>p.ring_height_mm=v,{id:key+"-ring-height"});
+    field(seatFields,"渔轮出线高度 mm（可空；填 0 表示从轮座处竿轴出线）",p.reel_height_mm,v=>p.reel_height_mm=v,{id:key+"-reel-height"});
+    field(ringFields,"导环中心高度 mm（可空）",p.ring_height_mm,v=>p.ring_height_mm=v,{id:key+"-ring-height"});
     field(box,"质量依据",p.mass_basis,v=>p.mass_basis=v,{text:true,id:key+"-mass-basis"});
     field(box,"装配备注",p.review,v=>p.review=v,{text:true});
     const spans = grid(box,true);

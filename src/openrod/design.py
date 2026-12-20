@@ -149,14 +149,16 @@ def cast(case, *, include_path=False, include_drive=False):
         ids = np.array([beam.N - 3, beam.N])
     # 导环高度：catalog 里配件的 ring_height_mm 是导环中心到竿轴的距离（可选，缺省 0）。
     # motion.guide_side 为 below（纺车竿，导环在竿下方，默认）或 above（枪柄竿，导环在上方）。
-    side = p.get("guide_side") or "below"
+    side = p.get("guide_side")
+    side = "below" if side is None else side
     if side not in ("below", "above"):
         raise ValueError("guide_side must be below or above")
     sign = -1.0 if side == "below" else 1.0
     height = {}
     for a in parts:
         if a["kind"] in ("guide", "tip"):
-            h = case["catalog"]["parts"][a["part"]].get("ring_height_mm") or 0
+            h = case["catalog"]["parts"][a["part"]].get("ring_height_mm")
+            h = 0 if h is None else h
             if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
                 raise ValueError("ring_height_mm must be a non-negative number")
             height[a["x_mm"]] = h
@@ -168,11 +170,13 @@ def cast(case, *, include_path=False, include_drive=False):
         reels = []
         for a in parts:
             if a["kind"] == "seat":
-                h = case["catalog"]["parts"][a["part"]].get("reel_height_mm") or 0
+                # 不填（None）= 不启用；0 = 从轮座中心、竿轴线上出线；正数 = 偏离竿轴这个高度
+                h = case["catalog"]["parts"][a["part"]].get("reel_height_mm")
+                if h is None:
+                    continue
                 if isinstance(h, bool) or not isinstance(h, (int, float)) or not math.isfinite(h) or h < 0:
                     raise ValueError("reel_height_mm must be a non-negative number")
-                if h:
-                    reels.append((a["x_mm"], h))
+                reels.append((a["x_mm"], h))
         if len(reels) > 1:
             raise ValueError("Only one reel seat may set reel_height_mm")
         if reels:

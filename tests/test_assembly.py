@@ -96,6 +96,10 @@ class TestAddMass(unittest.TestCase):
         sub = m[np.ix_(x_ids, x_ids)]
         moment = xm @ sub @ np.ones(4)
         self.assertAlmostEqual(moment, 0.020 * 0.15, delta=1e-12)
+        # 二阶矩：均匀分布在 50–250 mm 的 20 g，∫x²dm = m(a²+ab+b²)/3（检出「集中到中点」这类错误）
+        # 线性形函数插值 x 本身是精确的，两点 Gauss 积分对二次式精确，所以应严格相等
+        second = xm @ sub @ xm
+        self.assertAlmostEqual(second, 0.020 * (0.05**2 + 0.05 * 0.25 + 0.25**2) / 3, delta=1e-15)
 
     def test_add_mass_zero_mass_no_change(self):
         # extra_mass_g=0 时矩阵不变

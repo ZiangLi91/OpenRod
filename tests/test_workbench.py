@@ -227,6 +227,14 @@ class WorkbenchTest(unittest.TestCase):
             k = 1  # 第一个导环（kl16）
             dist = np.linalg.norm(pts[:, k] - rods[:, result["path"][k]], axis=1)
             np.testing.assert_allclose(dist, gap, atol=1e-12)
+        # EA 模式下 line_N_m 可以不填
+        ea_only = deepcopy(case)
+        del ea_only["motion"]["line_N_m"]
+        workbench.validate(ea_only)
+        no_line = deepcopy(ea_only)
+        no_line["motion"]["line_EA_N"] = None
+        with self.assertRaises(ValueError):
+            workbench.validate(no_line)
         for key, bad in (("line_EA_N", -1), ("rod_damping_ratio", 0.9), ("guide_side", "left")):
             with self.subTest(key=key):
                 broken = deepcopy(case)

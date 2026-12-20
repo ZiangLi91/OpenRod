@@ -123,6 +123,33 @@ class LureTemplate(unittest.TestCase):
             m, k = case["motion"]["payload_g"] / 1000, case["motion"]["line_N_m"]
             self.assertAlmostEqual(hang, case["motion"]["drop_m"] + m * 9.81 / k, delta=2e-4)
 
+    def test_reel_height_semantics(self):
+        # 不填 = 从竿底出线；0 = 从轮座中心、竿轴线上出线；正数 = 再偏离竿轴。0 到很小的正数之间不能跳变
+        from unittest import mock
+
+        import openrod.design as design
+        job = json.loads((ROOT / "examples/design/lure.json").read_text())
+        seat_x = job["case"]["design"]["parts"][0]["positions_mm"][0]
+        seen = {}
+        for h in (None, 0, 1e-6, 70):
+            case = copy.deepcopy(job["case"])
+            case["catalog"]["parts"]["dps"]["reel_height_mm"] = h
+            case["motion"]["end_s"] = case["motion"]["dt_s"]
+            with mock.patch.object(design, "simulate", wraps=design.simulate) as spy:
+                cast(case)
+            args, kw = spy.call_args
+            x = design.build(case)[0]
+            start = x[args[2][0] // 3]
+            off = kw["guide_offsets"]
+            seen[h] = (start, 0.0 if off is None else off[0], args[3])
+        self.assertEqual(seen[None][0], 0.0)
+        for h in (0, 1e-6, 70):
+            self.assertEqual(seen[h][0], seat_x)
+            self.assertAlmostEqual(seen[h][1], -h / 1000, places=12)  # 纺车：向下偏置为负
+        # 原长 = 垂线 + 从轮座到梢环的折线长；0 与 1e-6 mm 几乎相同
+        self.assertAlmostEqual(seen[0][2], seen[1e-6][2], places=9)
+        self.assertAlmostEqual(seen[None][2] - seen[0][2], seat_x / 1000, places=9)
+
     def test_bad_side_rejected(self):
         with self.assertRaises(ValueError):
             self.run_case({"kl16": 22}, side="left", end=0.001)

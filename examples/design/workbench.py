@@ -125,6 +125,10 @@ def validate(case):
                 number(spec[key], 0, hi, label)
         for x in row["positions_mm"]:
             breaks.add(number(x, 0, L, "配件位置"))
+    reels = [x for row in d["parts"] if c["parts"][row["id"]].get("kind") == "seat"
+             and c["parts"][row["id"]].get("reel_height_mm") is not None for x in row["positions_mm"]]
+    if len(reels) > 1:
+        raise ValueError("只能有一个轮座填写渔轮出线高度")
     for a, b, extra in reinforcements(case):
         number(extra, 0, 1e6, "附加 EI")
         breaks.update((a, b))
@@ -135,13 +139,15 @@ def validate(case):
         raise ValueError("未知抛投模式")
     for k, lo, hi in (
         ("stroke_s", .02, 5), ("stroke_deg", 1, 175), ("payload_g", .01, 500),
-        ("drop_m", .005, 30), ("line_N_m", .01, 2000), ("spool_g", .01, 500),
+        ("drop_m", .005, 30), ("spool_g", .01, 500),
         ("brake", 0, 10), ("release_s", 0, 5), ("dt_s", .00002, .003),
         ("end_s", .01, 3),
     ):
         number(p[k], lo, hi, k)
     if p.get("line_EA_N") is not None:
         number(p["line_EA_N"], .01, 1e6, "线拉伸刚度 EA")
+    else:
+        number(p.get("line_N_m"), .01, 2000, "line_N_m")
     if p.get("rod_damping_ratio") is not None:
         number(p["rod_damping_ratio"], 0, .5, "竿身阻尼比")
     if p.get("guide_side") not in (None, "below", "above"):
