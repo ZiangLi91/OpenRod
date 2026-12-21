@@ -331,6 +331,12 @@ def inverse(body, case):
         number(bounds[1], low, hi, "范围上限")
     check_targets(targets, L)
     bare, gravity = flags(body)
+    acts = [t for t in targets if "action" in t]
+    if acts:
+        try:
+            inverse_predict(case, acts, bare=bare, gravity=gravity)
+        except ValueError:
+            raise ValueError("调性目标所用的挂重和角度下，当前设计的竿基本没有弯，算不出调性。请换个挂重或角度。") from None
     res = inverse_solve(
         dict(case=case, variables=variables, targets=targets, bare=bare,
              gravity=gravity, tol_mm=1.0, tol_g=0.5, tol_action=0.01),

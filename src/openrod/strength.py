@@ -33,57 +33,95 @@ def state(rows, load_g, angle_deg, masses=None, limit=DEFAULT_STRAIN_LIMIT, gues
     return st
 
 
-def break_load(rows, angle_deg, masses=None, limit=DEFAULT_STRAIN_LIMIT, cap_g=20000.0, samples=60):
-    """Smallest tip load (g) that reaches the strain limit, or None below ``cap_g``.
+def _first_crossing(ratio, xs):
+    """Smallest x in [xs[0], xs[-1]] with ratio(x) >= 1, or None.
 
-    The peak strain need not grow monotonically with load (the worst section
-    moves as the tip curls over), so scan upwards first and bisect only inside
-    the first bracket that crosses the limit.
+    Scan the samples; between samples, also look inside every local maximum
+    (golden-section search) so that a narrow peak above 1 is not skipped.
+    Then bisect the first bracket that crosses.
+    """
+    def bisect(lo, hi):
+        for _ in range(50):
+            mid = (lo + hi) / 2
+            if ratio(mid) >= 1:
+                hi = mid
+            else:
+                lo = mid
+            if hi - lo < 1e-6 * max(1.0, abs(hi)):
+                break
+        return hi
+
+    def peak(a, b):
+        g = (math.sqrt(5) - 1) / 2
+        c, d = b - g * (b - a), a + g * (b - a)
+        fc, fd = ratio(c), ratio(d)
+        for _ in range(40):
+            if fc >= 1:
+                return c, fc
+            if fd >= 1:
+                return d, fd
+            if fc > fd:
+                b, d, fd = d, c, fc
+                c = b - g * (b - a)
+                fc = ratio(c)
+            else:
+                a, c, fc = c, d, fd
+                d = a + g * (b - a)
+                fd = ratio(d)
+            if b - a < 1e-6 * max(1.0, abs(b)):
+                break
+        return (c, fc) if fc > fd else (d, fd)
+
+    vals = []
+    for i, x in enumerate(xs):
+        r = ratio(x)
+        if r >= 1:
+            if i == 0:
+                return float(x)
+            # A hidden earlier peak between the last two samples?
+            if i >= 2 and vals[-2] < vals[-1]:
+                px, pr = peak(xs[i - 2], xs[i - 1] + (x - xs[i - 1]) * 0.999)
+                if pr >= 1 and px < xs[i - 1]:
+                    return bisect(xs[i - 2], px)
+            return bisect(xs[i - 1], x)
+        vals.append(r)
+        if i >= 2 and vals[-3] < vals[-2] > vals[-1]:
+            px, pr = peak(xs[i - 2], x)
+            if pr >= 1:
+                return bisect(xs[i - 2], px)
+    return None
+
+
+def break_load(rows, angle_deg, masses=None, limit=DEFAULT_STRAIN_LIMIT, cap_g=20000.0, samples=60):
+    """Smallest tip load (g) that reaches the strain limit, or None up to ``cap_g``.
+
+    0.0 if the rod already exceeds the limit under its own weight. The peak
+    strain need not grow monotonically with load (the worst section moves as
+    the tip curls over), so the search scans and checks local maxima.
     """
     _check_limit(limit)
-    loads = cap_g * np.linspace(0, 1, samples + 1)[1:] ** 2
-    prev, guess = 0.0, None
-    for g in loads:
-        st = state(rows, float(g), angle_deg, masses, limit, guess)
-        guess = st["theta"]
-        if st["ratio"] >= 1:
-            lo, hi = prev, float(g)
-            for _ in range(40):
-                mid = (lo + hi) / 2
-                if state(rows, mid, angle_deg, masses, limit, guess)["ratio"] >= 1:
-                    hi = mid
-                else:
-                    lo = mid
-                if hi - lo < max(0.05, 1e-4 * hi):
-                    break
-            return hi
-        prev = float(g)
-    return None
+    guess = {"theta": None}
+
+    def ratio(g):
+        st = state(rows, float(g), angle_deg, masses, limit, guess["theta"])
+        guess["theta"] = st["theta"]
+        return st["ratio"]
+
+    xs = [0.0] + list(cap_g * np.linspace(0, 1, samples + 1)[1:] ** 2)
+    return _first_crossing(ratio, xs)
 
 
 def break_angle(rows, load_g, masses=None, limit=DEFAULT_STRAIN_LIMIT, samples=46):
     """Smallest butt angle (deg, 0-90) at which ``load_g`` reaches the limit, or None."""
     _check_limit(limit)
-    angles = np.linspace(0, 90, samples)
-    prev, guess = None, None
-    for a in angles:
-        st = state(rows, load_g, float(a), masses, limit, guess)
-        guess = st["theta"]
-        if st["ratio"] >= 1:
-            if prev is None:
-                return 0.0
-            lo, hi = prev, float(a)
-            for _ in range(30):
-                mid = (lo + hi) / 2
-                if state(rows, load_g, mid, masses, limit, guess)["ratio"] >= 1:
-                    hi = mid
-                else:
-                    lo = mid
-                if hi - lo < 0.01:
-                    break
-            return hi
-        prev = float(a)
-    return None
+    guess = {"theta": None}
+
+    def ratio(a):
+        st = state(rows, load_g, float(a), masses, limit, guess["theta"])
+        guess["theta"] = st["theta"]
+        return st["ratio"]
+
+    return _first_crossing(ratio, list(np.linspace(0, 90, samples)))
 
 
 def _thin(points, count=160):

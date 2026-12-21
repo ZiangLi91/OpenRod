@@ -295,6 +295,8 @@ def bend_state(rows, force_n, nodal_mass_kg=None, *, angle_deg=0.0, guess=None):
     lengths, compliance, forces, radius = [], [], [], []
     for row, weight in zip(rows, downstream):
         length = row["end_mm"] - row["start_mm"]
+        if not (length > 0 and row["EI_Nm2"] > 0):
+            raise ValueError("Section lengths and EI must be positive")
         count = max(1, math.ceil(length / 2.5))
         forces.extend([force_n + weight] * count)
         lengths.extend([length / count] * count)
@@ -302,6 +304,8 @@ def bend_state(rows, force_n, nodal_mass_kg=None, *, angle_deg=0.0, guess=None):
         radius.extend([row.get("od_mm", 0.0) / 2000] * count)
     ds = np.asarray(lengths)
     c = np.asarray(compliance)
+    if not (np.all(ds > 0) and np.all(np.isfinite(c)) and np.all(c > 0)):
+        raise ValueError("Section lengths and EI must be positive")
     k = 2 / (c + np.r_[0, c[:-1]])
     load = np.asarray(forces) * ds / 1000
     base = -math.radians(angle_deg)
@@ -339,42 +343,64 @@ def bend_state(rows, force_n, nodal_mass_kg=None, *, angle_deg=0.0, guess=None):
     # point with an indefinite Hessian (for example the straight vertical rod
     # above its buckling load) is unstable, so nudge it forward and go on.
     off = np.r_[0, -k[1:]]
-    for it in range(200):
+    scale = float(max(np.max(k), np.max(load), 1e-12))
+    boost = 0.0   # extra Hessian shift after a failed line search
+    for it in range(400):
         moment = k * (theta - np.r_[base, theta[:-1]])
         rhs = load * np.cos(theta) - moment + np.r_[moment[1:], 0]   # -dV/dtheta
         diag = k + np.r_[k[1:], 0] + load * np.sin(theta)
-        shift = 0.0
-        d = factor(diag, off)
+        if not np.all(np.isfinite(rhs)) or not np.all(np.isfinite(diag)):
+            raise ValueError("静载平衡未收敛")
+        shift = boost
+        d = factor(diag + shift, off)
+        tries = 0
         while d is None:
-            shift = max(2 * shift, 1e-8 * float(np.max(diag)))
+            shift = max(2 * shift, 1e-8 * scale)
             d = factor(diag + shift, off)
+            tries += 1
+            if tries > 200:
+                raise ValueError("静载平衡未收敛")
         step = solve_tri(d, off, rhs)
         if shift == 0 and np.max(np.abs(step)) < 1e-9:
             break
         if np.max(np.abs(step)) < 1e-12:
             # Stationary but unstable: push towards the forward bend.
             theta = np.clip(theta + 1e-2 * s_mid / s_mid[-1], base, np.pi / 2)
+            boost = 0.0
             continue
-        e0, t = energy(theta), 1.0
+        e0, t, accepted = energy(theta), 1.0, False
         while t > 1e-6:
             trial = np.clip(theta + t * step, base, np.pi / 2)
             if energy(trial) <= e0 + 1e-14 * abs(e0):
+                accepted = True
                 break
             t /= 2
-        theta = trial
+        if accepted:
+            theta = trial
+            boost = 0.0 if boost < 1e-10 * scale else boost / 10
+        else:
+            # No descent along this step: stiffen the model Hessian and retry.
+            boost = max(10 * boost, 1e-6 * scale)
+            if boost > 1e12 * scale:
+                raise ValueError("静载平衡未收敛")
     else:
         raise ValueError("静载平衡未收敛")
     xy = np.column_stack((ds * np.cos(theta), ds * np.sin(theta)))
-    # Joint curvature: angle jump over the distance between link midpoints.
+    # Joint moment from the series half-link springs; the outer-fibre strain
+    # on each side is M r / EI, and the joint reports the larger side.
+    jump = theta - np.r_[base, theta[:-1]]
+    moment = k * jump
+    EI = ds / 1000 / c
+    r = np.asarray(radius)
+    flex = r / EI
+    side = np.maximum(flex, np.r_[flex[0], flex[:-1]])
     gap = (ds + np.r_[0, ds[:-1]]) / 2000
     gap[0] = ds[0] / 2000
-    kappa = (theta - np.r_[base, theta[:-1]]) / gap
-    r = np.asarray(radius)
-    r_joint = np.maximum(r, np.r_[r[0], r[:-1]])
+    kappa = jump / gap
     return dict(
         points=np.vstack(([0., 0.], xy.cumsum(axis=0))),
         theta=theta,
         station_mm=np.r_[0, np.cumsum(ds)[:-1]],
         curvature=kappa,
-        strain=np.abs(kappa) * r_joint,
+        strain=np.abs(moment) * side,
     )

@@ -1138,7 +1138,7 @@ function inverseVariables() {
 function invCases() {
   const seen=new Map();
   for (const t of inv.targets) seen.set(caseKey(t.load_g,t.angle_deg),{load_g:t.load_g,angle_deg:t.angle_deg});
-  const act=actionTarget();
+  const act=$("inv-action-on").checked ? inv.actionCase : null;
   if (act) seen.set(caseKey(act.load_g,act.angle_deg),{load_g:act.load_g,angle_deg:act.angle_deg});
   const g=invLoad();
   if (g) seen.set(caseKey(g,invAngle()),{load_g:g,angle_deg:invAngle()});
@@ -1173,7 +1173,7 @@ function inverseEditor() {
   host.append(main, fold);
   if (!inv.targets.length && current) inv.seed=true;
   stopAnim(false);
-  inv.base=null; inv.baseKey="";
+  dropBase();
   invClear();
   refreshBase();
 }
@@ -1216,8 +1216,9 @@ function actionName(a) {
 }
 function actionTarget() {
   if (!$("inv-action-on").checked) return null;
-  const v=$("inv-action-target").valueAsNumber;
-  return inv.actionCase ? {action:v,...inv.actionCase} : null;
+  if (!inv.actionCase) actionCaseNow();
+  if (!inv.actionCase) throw new Error("调性目标需要先填挂重。");
+  return {action:$("inv-action-target").valueAsNumber,...inv.actionCase};
 }
 function updateActionReadout() {
   const box=$("inv-action-now");
@@ -1245,10 +1246,11 @@ function apiTargets() {
   if (act) targets.push(act);
   return targets;
 }
+function dropBase() { inv.base=null; inv.baseKey=""; inv.baseSeq++; }
 async function refreshBase() {
-  if (!current || needsStatic) { inv.base=null; inv.baseKey=""; return drawInv(); }
+  if (!current || needsStatic) { dropBase(); return drawInv(); }
   const cases=invCases();
-  if (!cases.length) { inv.base=null; inv.baseKey=""; return drawInv(); }
+  if (!cases.length) { dropBase(); return drawInv(); }
   const key=JSON.stringify([version,cases,invFlags()]);
   if (key===inv.baseKey) return drawInv();
   inv.baseKey=key;
@@ -1256,13 +1258,13 @@ async function refreshBase() {
   const keep=new Set(cases.map(c=>caseKey(c.load_g,c.angle_deg)));
   if (inv.base) inv.base={...inv.base,curves:inv.base.curves.filter(c=>keep.has(caseKey(c.load_g,c.angle_deg)) && inv.base.flags===JSON.stringify(invFlags()) && inv.base.version===version)};
   drawInv();
-  const seq=++inv.baseSeq;
+  const seq=++inv.baseSeq, asked=version;
   try {
     const flags=invFlags();
     const data=await get("/api/curves",{case:current,cases,...flags});
-    if (seq!==inv.baseSeq) return;
-    inv.base={...data,flags:JSON.stringify(flags),version};
-    if (inv.seed) {
+    if (seq!==inv.baseSeq || asked!==version) return;
+    inv.base={...data,flags:JSON.stringify(flags),version:asked};
+    if (inv.seed && !inv.targets.length) {
       inv.seed=false;
       const c=data.curves[0], end=c.points.at(-1);
       inv.targets.push({load_g:c.load_g,angle_deg:c.angle_deg,x_mm:null,drop_mm:end[1]});
@@ -1394,7 +1396,8 @@ function svgPoint(evt) {
   const p=pt.matrixTransform(svgEl.getScreenCTM().inverse());
   return inv.view.inv(p.x,p.y);
 }
-// 鼠标位置 → 弧长：取参考曲线上横坐标最接近的点；没有曲线时按未受力直线投影
+// 鼠标位置 → 弧长：投影到参考曲线上最近的线段（二维），竖直或卷曲时也可靠；
+// 没有曲线时按未受力直线投影
 function stationFor(load, angle, x, y) {
   const L=current.design.length_mm;
   const ref=findCurve(inv.candidate,load,angle)||findCurve(inv.base,load,angle);
@@ -1402,9 +1405,15 @@ function stationFor(load, angle, x, y) {
     const a=angle*Math.PI/180;
     return Math.max(1,Math.min(L,x*Math.cos(a)-y*Math.sin(a)));
   }
-  let best=ref.points[0], d=Infinity;
-  for (const p of ref.points) { const e=Math.abs(p[0]-x); if (e<d) { d=e; best=p; } }
-  return best[2];
+  let best=0, d=Infinity;
+  const P=ref.points;
+  for (let i=0;i<P.length-1;i++) {
+    const [ax,ay,as]=P[i], [bx,by,bs]=P[i+1], ux=bx-ax, uy=by-ay, uu=ux*ux+uy*uy;
+    const u=uu>0?Math.max(0,Math.min(1,((x-ax)*ux+(y-ay)*uy)/uu)):0;
+    const px=ax+u*ux, py=ay+u*uy, e=(px-x)**2+(py-y)**2;
+    if (e<d) { d=e; best=as+u*(bs-as); }
+  }
+  return best;
 }
 function placeTarget(t, s, y, snap=true) {
   // 鼠标：靠近竿尖 1% 内吸附到竿尖，其余按 5 mm 取整；键盘：按 1 mm 精确移动，不吸附
@@ -1439,7 +1448,9 @@ $("inv-plot").addEventListener("pointermove",evt=>{
   const keep=inv.view; inv.view=inv.drag.frame;
   const [x,y]=svgPoint(evt); inv.view=keep;
   const t=inv.targets[inv.drag.index];
-  placeTarget(t,stationFor(t.load_g,t.angle_deg,x,y),y);
+  // 普通拖动只改下垂，保持测量位置；按住 Shift 拖动则沿竿身移动测量位置
+  if (evt.shiftKey) placeTarget(t,stationFor(t.load_g,t.angle_deg,x,y),y);
+  else placeTarget(t,t.x_mm??current.design.length_mm,y,false);
   inv.drag.moved=true;
   drawInv();
 });
@@ -1656,7 +1667,7 @@ function linkPair(range, num, onChange) {
   $(num).addEventListener("input",()=>{ if ($(num).validity.valid && $(num).value!=="") $(range).value=Math.min(+$(range).max,$(num).valueAsNumber); onChange(); });
 }
 linkPair("inv-angle","inv-angle-num",()=>{ stopAnim(false); drawInv(); invSoon(); });
-linkPair("inv-load-range","inv-load",()=>{ stopAnim(false); drawInv(); invSoon(); });
+linkPair("inv-load-range","inv-load",()=>{ stopAnim(false); if ($("inv-action-on").checked && !inv.actionCase) actionCaseNow(); drawInv(); invSoon(); });
 $("inv-targets").oninput=()=>{
   invChanged();
   try { inv.targets=readText(); inv.textError=null; refreshBase(); }

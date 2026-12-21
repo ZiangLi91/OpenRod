@@ -36,6 +36,16 @@ class RaisedButt(unittest.TestCase):
         expect = F * (1 - st["station_mm"] / 1000) * 0.0025 / 1.0
         np.testing.assert_allclose(st["strain"][1:], expect[1:], rtol=2e-2, atol=1e-9)
 
+    def test_strain_at_stiffness_jump_uses_soft_side(self):
+        rows = [dict(r, EI_Nm2=10.0 if r["start_mm"] < 500 else 1.0) for r in UNIFORM]
+        st = bend_state(rows, 1e-3)
+        i = int(np.searchsorted(st["station_mm"], 500))
+        self.assertAlmostEqual(st["strain"][i], 1e-3 * 0.5 * 0.0025 / 1.0, delta=1e-9)
+
+    def test_rejects_zero_stiffness(self):
+        with self.assertRaises(ValueError):
+            tip_bend([dict(UNIFORM[0], EI_Nm2=0.0)], 1)
+
     def test_rejects_bad_angle(self):
         for a in (-1, 91, float("nan")):
             with self.assertRaises(ValueError):
@@ -54,10 +64,23 @@ class Breaking(unittest.TestCase):
         self.assertIsNone(strength.break_load(UNIFORM, 0, limit=0.09, cap_g=10))
 
     def test_break_angle(self):
-        a = strength.break_angle(UNIFORM, 150, limit=0.0045)
-        if a is not None:
-            self.assertAlmostEqual(strength.state(UNIFORM, 150, a, limit=0.0045)["ratio"], 1, delta=0.02)
+        a = strength.break_angle(UNIFORM, 200, limit=0.0045)
+        self.assertIsNotNone(a)
+        self.assertAlmostEqual(strength.state(UNIFORM, 200, a, limit=0.0045)["ratio"], 1, delta=1e-3)
+        self.assertLess(strength.state(UNIFORM, 200, a - 0.5, limit=0.0045)["ratio"], 1)
         self.assertIsNone(strength.break_angle(UNIFORM, 1, limit=0.05))
+
+    def test_narrow_peak_between_samples(self):
+        # Peak strain near 35.6 deg sits between the 2-degree samples and only
+        # just exceeds this limit.
+        a = strength.break_angle(UNIFORM, 200, limit=0.00471015)
+        self.assertIsNotNone(a)
+        self.assertGreaterEqual(strength.state(UNIFORM, 200, a, limit=0.00471015)["ratio"], 1)
+
+    def test_already_broken_under_own_weight(self):
+        masses = np.zeros(101)
+        masses[-1] = 1.0
+        self.assertEqual(strength.break_load(UNIFORM, 0, masses, limit=0.005), 0.0)
 
 
 class Action(unittest.TestCase):
