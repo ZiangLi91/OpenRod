@@ -418,7 +418,7 @@ function paintWords(g, W, H, item, v, words) {
     const img = CUSTOM.get(item.id)?.image;
     if (img) {
       const f = CUSTOM.get(item.id).rec.fit;
-      const h = 8 * PX * f.size, w = (h * img.naturalWidth) / img.naturalHeight;
+      const h = 8 * PX * f.size, w = (h * img.width) / img.height;
       g.drawImage(img, x + f.dx * PX, mid - h / 2 - f.dy * PX, w, h);
       x += w + f.dx * PX + 8 * PX;
     }
@@ -787,7 +787,7 @@ const SLOT_FIT = {
 const FIT_DEFAULT = { size: 1, dx: 0, dy: 0, rot: 0, flip: false };
 const CUSTOM = new Map(); // id -> { rec, template, image }
 
-function oriented(c) {
+function oriented(c, footOf = false) {
   const f = c.rec.fit;
   const inner = c.template.clone(true);
   inner.traverse((o) => {
@@ -799,7 +799,26 @@ function oriented(c) {
   pivot.add(inner);
   pivot.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(pivot);
-  return { pivot, box };
+  let foot = null;
+  if (footOf) {
+    // 导环的脚：贴近底面（最低 15% 高度）的那些顶点的前后范围
+    const lim = box.min.y + 0.15 * (box.max.y - box.min.y);
+    const v = new THREE.Vector3();
+    foot = [Infinity, -Infinity];
+    pivot.traverse((o) => {
+      if (!o.isMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        if (v.y <= lim) {
+          foot[0] = Math.min(foot[0], v.x);
+          foot[1] = Math.max(foot[1], v.x);
+        }
+      }
+    });
+    if (!(foot[1] >= foot[0])) foot = [box.min.x, box.max.x];
+  }
+  return { pivot, box, foot };
 }
 
 function placeCustom(g, slot, id, mats) {
@@ -815,10 +834,11 @@ function placeCustom(g, slot, id, mats) {
   if (slot !== "guides") {
     const { pivot, box } = oriented(c);
     const { base, len } = SLOT_FIT[slot];
-    const halfZ = (box.max.z - box.min.z) / 2;
-    // 轴线高度：顶面往下半个宽度（扳机朝下也不会把轴线带偏）
-    const axisY = box.max.y - halfZ;
-    pivot.position.set(-box.min.x, -axisY, -(box.max.z + box.min.z) / 2);
+    const halfZ = (box.max.z - box.min.z) / 2, midZ = (box.max.z + box.min.z) / 2;
+    // 模型按提示词把竿身轴线放在原点时直接用原点；否则用「顶面往下半个宽度」估计轴线（扳机朝下不会带偏）
+    const followsAxis = box.min.y < 0 && box.max.y > 0 && Math.abs(midZ) < 0.15 * halfZ;
+    const axisY = followsAxis ? 0 : box.max.y - halfZ;
+    pivot.position.set(-box.min.x, -axisY, followsAxis ? 0 : -midZ);
     const wrap = new THREE.Group();
     wrap.add(pivot);
     wrap.scale.setScalar((len * f.size) / Math.max(1e-6, box.max.x - box.min.x));
@@ -826,7 +846,7 @@ function placeCustom(g, slot, id, mats) {
     tag(wrap);
     return;
   }
-  const { pivot: proto, box } = oriented(c);
+  const { pivot: proto, box, foot } = oriented(c, true);
   const cx = box.min.x <= 0 && box.max.x >= 0 ? 0 : (box.min.x + box.max.x) / 2;
   const s0 = (SLOT_FIT.guides.height * f.size) / Math.max(1e-6, box.max.y - box.min.y);
   GUIDES.forEach(([x, R, H], i) => {
@@ -840,7 +860,9 @@ function placeCustom(g, slot, id, mats) {
     wrap.position.set(gx, blankR(gx) - 0.15 + f.dy, 0);
     tag(wrap);
     if (i < GUIDES.length - 1) {
-      const a = Math.max(gx + (box.min.x - cx) * k, gx - 14 * k / s0), b = Math.min(gx + (box.max.x - cx) * k, gx + 14 * k / s0);
+      let a = gx + (foot[0] - cx) * k, b = gx + (foot[1] - cx) * k;
+      const cap = 30 * (k / s0) * f.size;
+      if (b - a > cap) a = b - cap;
       addWrap(g, a - 0.8, b + 0.8, mats);
     }
   });
@@ -1021,13 +1043,25 @@ const MODEL_SLOTS = ["handle", "seat", "hood", "guides"];
 const PART_NAMES = { text: "竿标图案", handle: "手把", seat: "轮座", hood: "轮帽", guides: "导环" };
 
 // 零件文件存在浏览器的 IndexedDB 里（模型可能有好几 MB，localStorage 放不下）
+let dbPromise = null;
 function idb() {
-  return new Promise((resolve, reject) => {
+  dbPromise ||= new Promise((resolve, reject) => {
     const req = indexedDB.open("openrod-dressup", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("parts", { keyPath: "id" });
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
+  return dbPromise;
 }
 async function idbDo(mode, fn) {
   const db = await idb();
@@ -1036,30 +1070,130 @@ async function idbDo(mode, fn) {
     const req = fn(tx.objectStore("parts"));
     tx.oncomplete = () => resolve(req?.result);
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || Error("存储被中断"));
   });
 }
 const partsAll = () => idbDo("readonly", (st) => st.getAll());
 const partPut = (rec) => idbDo("readwrite", (st) => st.put(rec));
 const partDel = (id) => idbDo("readwrite", (st) => st.delete(id));
 
-async function parsePart(rec) {
-  if (rec.kind === "image") {
-    const img = new Image();
-    img.src = URL.createObjectURL(new Blob([rec.bytes], { type: rec.mime || "image/png" }));
-    await img.decode();
-    return { rec, image: img };
-  }
-  const loader = await gltfLoader();
-  // 复制一份，确保是本页面自己的 ArrayBuffer（读取器用 instanceof 判断二进制格式）
-  const buf = new Uint8Array(rec.bytes).slice().buffer;
-  const gltf = await new Promise((resolve, reject) => loader.parse(buf, "", resolve, reject));
-  const template = gltf.scene;
-  let meshes = 0;
+const LIMITS = { bytes: 30e6, triangles: 300000, nodes: 3000, texture: 4096, imagePixels: 16e6 };
+
+// 损坏或旧版本的零件记录先清洗再用
+function sanitizePartRecord(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  const slot = rec.slot;
+  if (!PART_NAMES[slot] || typeof rec.id !== "string" || !/^u[a-z0-9]{4,20}$/.test(rec.id)) return null;
+  const kind = slot === "text" ? "image" : "model";
+  if (rec.kind !== kind || !(rec.bytes instanceof ArrayBuffer) || rec.bytes.byteLength > LIMITS.bytes) return null;
+  const num = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+  const f = rec.fit || {};
+  return {
+    id: rec.id, slot, kind, bytes: rec.bytes,
+    mime: typeof rec.mime === "string" ? rec.mime.slice(0, 40) : "",
+    name: (typeof rec.name === "string" && rec.name.trim().slice(0, 16)) || "我的" + PART_NAMES[slot],
+    time: Number.isFinite(rec.time) ? rec.time : 0,
+    fit: { size: num(f.size, 0.5, 1.6, 1), dx: num(f.dx, -40, 40, 0), dy: num(f.dy, -15, 15, 0), rot: num(Math.round(f.rot / 15) * 15, 0, 345, 0), flip: f.flip === true },
+  };
+}
+
+function imageKind(bytes) {
+  const b = new Uint8Array(bytes, 0, Math.min(12, bytes.byteLength));
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP") return "image/webp";
+  return "";
+}
+
+// 检查是不是一个自包含的 glTF 2.0 二进制文件，不允许引用外部文件
+function checkGlb(bytes) {
+  if (bytes.byteLength < 20) throw Error("文件太小，不是 .glb 模型");
+  const dv = new DataView(bytes);
+  if (dv.getUint32(0, true) !== 0x46546c67) throw Error("不是 .glb 格式（文件头不对）");
+  if (dv.getUint32(4, true) !== 2) throw Error("只支持 glTF 2.0");
+  if (dv.getUint32(8, true) !== bytes.byteLength) throw Error("文件长度不对，可能没下载完整");
+  const jsonLen = dv.getUint32(12, true);
+  if (dv.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLen > bytes.byteLength) throw Error("模型数据块损坏");
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, jsonLen)));
+  const external = [...(json.buffers || []), ...(json.images || [])].some((x) => typeof x.uri === "string" && !x.uri.startsWith("data:"));
+  if (external) throw Error("模型引用了外部文件，请让 agent 把贴图和数据都打包进同一个 .glb");
+  if ((json.nodes || []).length > LIMITS.nodes) throw Error("模型的节点太多");
+}
+
+function checkModel(template) {
+  let triangles = 0, meshes = 0;
   template.traverse((o) => {
-    if (o.isMesh) meshes++;
+    if (!o.isMesh) return;
+    meshes++;
+    const g = o.geometry;
+    triangles += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    for (const m of [o.material].flat()) {
+      for (const t of textures(m)) {
+        const img = t.image;
+        if (img && Math.max(img.width || 0, img.height || 0) > LIMITS.texture) throw Error(`贴图太大，请控制在 ${LIMITS.texture} 像素以内`);
+      }
+    }
   });
   if (!meshes) throw Error("模型里没有可显示的形状");
+  if (triangles > LIMITS.triangles) throw Error(`模型太复杂（约 ${Math.round(triangles / 1000)} 千个三角面），请控制在 ${LIMITS.triangles / 10000} 万以内`);
+  const box = new THREE.Box3().setFromObject(template);
+  const size = box.getSize(new THREE.Vector3());
+  if (![size.x, size.y, size.z].every((v) => Number.isFinite(v)) || Math.min(size.x, size.y) <= 1e-6) throw Error("模型尺寸不对（是空的或者是扁平的）");
+}
+
+function textures(m) {
+  return Object.values(m).filter((v) => v && v.isTexture);
+}
+
+async function parsePart(rec) {
+  if (rec.kind === "image") {
+    const mime = imageKind(rec.bytes);
+    if (!mime) throw Error("只支持 PNG、JPG 或 WebP 图片");
+    const url = URL.createObjectURL(new Blob([rec.bytes], { type: mime }));
+    const img = new Image();
+    try {
+      img.src = url;
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (img.naturalWidth * img.naturalHeight > LIMITS.imagePixels) throw Error("图片像素太多，请控制在 1600 万像素以内");
+    // 画进画布保存，之后不再依赖已撤销的地址
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    c.getContext("2d").drawImage(img, 0, 0);
+    return { rec, image: c };
+  }
+  // 复制一份，确保是本页面自己的 ArrayBuffer（读取器用 instanceof 判断二进制格式）
+  const buf = new Uint8Array(rec.bytes).slice().buffer;
+  checkGlb(buf);
+  const loader = await gltfLoader();
+  const gltf = await new Promise((resolve, reject) => loader.parse(buf, "", resolve, reject));
+  const template = gltf.scene;
+  try {
+    checkModel(template);
+  } catch (e) {
+    disposeTemplate(template);
+    throw e;
+  }
   return { rec, template };
+}
+
+// 释放一个自制模型持有的几何体、材质和贴图（多个网格共用的只释放一次）
+function disposeTemplate(template) {
+  const geos = new Set(), mats = new Set(), texs = new Set();
+  template.traverse((o) => {
+    if (!o.isMesh) return;
+    geos.add(o.geometry);
+    for (const m of [o.material].flat()) {
+      mats.add(m);
+      textures(m).forEach((t) => texs.add(t));
+    }
+  });
+  geos.forEach((g) => g.dispose());
+  texs.forEach((t) => t.dispose());
+  mats.forEach((m) => m.dispose());
 }
 
 function registerPart(c) {
@@ -1079,12 +1213,14 @@ async function loadCustomParts() {
   } catch {
     return;
   }
-  for (const rec of recs.sort((a, b) => a.time - b.time)) {
+  const seen = new Set();
+  for (const raw of recs.map(sanitizePartRecord).filter(Boolean).sort((a, b) => a.time - b.time)) {
+    if (seen.has(raw.id)) continue;
+    seen.add(raw.id);
     try {
-      rec.fit = { ...FIT_DEFAULT, ...rec.fit };
-      registerPart(await parsePart(rec));
+      registerPart(await parsePart(raw));
     } catch (e) {
-      console.warn("自制零件读取失败", rec.name, e);
+      console.warn("自制零件读取失败", raw.name, e);
     }
   }
 }
@@ -1142,6 +1278,8 @@ let flash = null;
 function loadCurrent() {
   const hash = location.hash.slice(1);
   if (hash.startsWith("look=")) {
+    // 用过一次就从地址栏去掉，免得以后刷新又盖掉最新的搭配
+    history.replaceState(null, "", location.pathname + location.search);
     try {
       return sanitize(JSON.parse(decodeURIComponent(escape(atob(hash.slice(5))))));
     } catch {}
@@ -1163,9 +1301,31 @@ function showRod(s) {
   needsRender = true;
 }
 
-function commit(next, changed) {
-  past.push(JSON.stringify(state));
+function pushPast(snap) {
+  past.push(snap);
   if (past.length > 80) past.shift();
+}
+
+// 一轮连续打字只记一次「打字前」的样子；换装、撤销、重做之前先把这轮收尾
+let wordBefore = null, wordTimer = 0;
+function flushWords() {
+  clearTimeout(wordTimer);
+  if (wordBefore === null) return;
+  if (wordBefore !== JSON.stringify(state)) {
+    pushPast(wordBefore);
+    future = [];
+  }
+  wordBefore = null;
+  try {
+    localStorage.setItem(STORE + ".current", JSON.stringify(state));
+  } catch {}
+  $("undo").disabled = !past.length;
+  $("redo").disabled = !future.length;
+}
+
+function commit(next, changed) {
+  flushWords();
+  pushPast(JSON.stringify(state));
   future = [];
   state = sanitize(next);
   afterChange(changed);
@@ -1313,20 +1473,30 @@ function fitPanel(item) {
     <p class="note">${model ? "网页会自动把模型缩放到这个位置该有的长度，并对准竿身中心。如果模型朝向反了，试试「前后掉头」或「绕竿身转」。" : "图片会贴在轮帽前面那段竿身上，后面接着印型号参数。"}</p></div>`;
 }
 
-let fitSave = 0;
+// 每个零件各自一个延迟保存；删除零件前会取消它
+const fitTimers = new Map();
+const deleting = new Set();
+function saveFit(id) {
+  clearTimeout(fitTimers.get(id));
+  fitTimers.delete(id);
+  const c = CUSTOM.get(id);
+  if (c && !deleting.has(id)) partPut(c.rec).catch(() => toast("调整没能存下来，刷新后会恢复原样"));
+}
 function setFit(key, value) {
-  const c = CUSTOM.get(state[currentTab].item);
+  const id = state[currentTab].item;
+  const c = CUSTOM.get(id);
   if (!c) return;
   c.rec.fit[key] = value;
   customVersion++;
   showRod(state);
-  clearTimeout(fitSave);
-  fitSave = setTimeout(() => partPut(c.rec).catch(() => toast("调整没能存下来，刷新后会恢复原样")), 400);
+  clearTimeout(fitTimers.get(id));
+  fitTimers.set(id, setTimeout(() => saveFit(id), 400));
 }
 
-let uploadSlot = "";
+let uploadSlot = "", uploadToken = 0;
 function openUpload(slot) {
   uploadSlot = slot;
+  uploadToken++;
   const isImage = slot === "text";
   openModal(`上传新${PART_NAMES[slot]}`, `
     <h3>第 1 步：把提示词发给你的 agent</h3>
@@ -1341,50 +1511,69 @@ function openUpload(slot) {
 }
 
 async function uploadGo(button) {
+  // 开始时就记下槽位、名字、文件和这次弹窗的编号，中途换了弹窗也不会串
+  const slot = uploadSlot, token = uploadToken;
   const file = $("pfile").files[0];
-  const err = (m) => ($("perr").textContent = m);
+  const name = $("pname").value.trim().slice(0, 16) || "我的" + PART_NAMES[slot];
+  const current = () => token === uploadToken && modal.open;
+  const err = (m) => current() && ($("perr").textContent = m);
   if (!file) return err("先选一个文件。");
-  if (file.size > 30e6) return err("文件太大了，请控制在 30 MB 以内。");
-  const isImage = uploadSlot === "text";
+  if (file.size > LIMITS.bytes) return err("文件太大了，请控制在 30 MB 以内。");
+  const isImage = slot === "text";
   if (!isImage && !/\.glb$/i.test(file.name)) return err("请选 .glb 文件。如果 agent 给的是 .gltf 加 .bin，请让它重新导出成一个 .glb。");
   button.disabled = true;
   err("正在读取…");
-  const bytes = await file.arrayBuffer();
-  const rec = { id: "u" + Date.now().toString(36), slot: uploadSlot, name: $("pname").value.trim().slice(0, 16) || "我的" + PART_NAMES[uploadSlot], kind: isImage ? "image" : "model", mime: file.type, bytes: bytes.slice(0), fit: { ...FIT_DEFAULT }, time: Date.now() };
   let part;
   try {
-    part = await parsePart({ ...rec, bytes });
-    part.rec = rec;
+    const bytes = await file.arrayBuffer();
+    const rec = sanitizePartRecord({ id: "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), slot, name, kind: isImage ? "image" : "model", mime: file.type, bytes, fit: { ...FIT_DEFAULT }, time: Date.now() });
+    part = await parsePart(rec);
   } catch (e) {
     button.disabled = false;
     return err(`读不了这个文件：${e?.message || e}。请让 agent 按提示词重新导出。`);
   }
   let saved = true;
   try {
-    await partPut(rec);
+    await partPut(part.rec);
   } catch {
     saved = false;
   }
   registerPart(part);
-  modal.close();
-  if (currentTab !== uploadSlot) selectTab(uploadSlot);
-  wear(uploadSlot, rec.id, 0);
-  toast(saved ? `「${rec.name}」已经穿上了` : `已穿上，但这个浏览器存不下文件，刷新后会消失`);
+  if (current()) modal.close();
+  if (currentTab !== slot) selectTab(slot);
+  wear(slot, part.rec.id, 0);
+  toast(saved ? `「${part.rec.name}」已经穿上了` : `已穿上，但这个浏览器存不下文件，刷新后会消失`);
 }
 
 async function deletePart(id) {
   const c = CUSTOM.get(id);
-  if (!c) return;
+  if (!c || deleting.has(id)) return;
+  deleting.add(id);
+  clearTimeout(fitTimers.get(id));
+  fitTimers.delete(id);
   try {
     await partDel(id);
-  } catch {}
+  } catch {
+    deleting.delete(id);
+    toast("删除没成功，请再试一次");
+    renderCloset();
+    return;
+  }
   CUSTOM.delete(id);
-  const items = CATALOG[c.rec.slot].items;
-  items.splice(items.findIndex((i) => i.id === id), 1);
+  const slot = c.rec.slot, items = CATALOG[slot].items;
+  const at = items.findIndex((i) => i.id === id);
+  if (at >= 0) items.splice(at, 1);
   customVersion++;
-  const next = structuredClone(state);
-  next[c.rec.slot] = { item: items[0].id, v: 0 };
-  commit(next, c.rec.slot);
+  if (state[slot].item === id) {
+    const next = structuredClone(state);
+    next[slot] = { item: items[0].id, v: 0 };
+    commit(next, slot);
+  } else {
+    if (preview) tryOn(null);
+    renderCloset();
+  }
+  if (c.template) disposeTemplate(c.template);
+  deleting.delete(id);
   toast(`已删除「${c.rec.name}」`);
 }
 
@@ -1419,36 +1608,43 @@ function thumbState(key) {
 
 // 在主画布左下角临时画一张小图再拷出来，画完立刻恢复主视图
 function shoot(view, w, h, s) {
-  const temp = s ? buildRod(s) : null;
-  if (temp) {
-    scene.remove(rod);
-    scene.add(temp);
-  }
-  const src = renderer.domElement;
-  const k = Math.min(1, src.width / w, src.height / h);
-  const pw = Math.floor(w * k), ph = Math.floor(h * k);
-  const pr = renderer.getPixelRatio();
-  thumbCam.aspect = w / h;
-  thumbCam.updateProjectionMatrix();
-  applyOrbit(thumbCam, { target: new THREE.Vector3(...view.target), dist: view.dist, theta: view.theta, phi: view.phi });
-  renderer.setScissorTest(true);
-  renderer.setViewport(0, 0, pw / pr, ph / pr);
-  renderer.setScissor(0, 0, pw / pr, ph / pr);
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
-  renderer.render(scene, thumbCam);
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
-  c.getContext("2d").drawImage(src, 0, src.height - ph, pw, ph, 0, 0, w, h);
-  renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, canvas.clientWidth, canvas.clientHeight);
-  if (temp) {
-    scene.remove(temp);
-    dispose(temp);
-    scene.add(rod);
+  const src = renderer.domElement;
+  const k = Math.min(1, src.width / w, src.height / h);
+  const pw = Math.floor(w * k), ph = Math.floor(h * k);
+  if (pw < 1 || ph < 1) return c; // 画布还没显示出来
+  const temp = s ? buildRod(s) : null;
+  const viewport = renderer.getViewport(new THREE.Vector4());
+  const clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
+  try {
+    if (temp) {
+      scene.remove(rod);
+      scene.add(temp);
+    }
+    const pr = renderer.getPixelRatio();
+    thumbCam.aspect = w / h;
+    thumbCam.updateProjectionMatrix();
+    applyOrbit(thumbCam, { target: new THREE.Vector3(...view.target), dist: view.dist, theta: view.theta, phi: view.phi });
+    renderer.setScissorTest(true);
+    renderer.setViewport(0, 0, pw / pr, ph / pr);
+    renderer.setScissor(0, 0, pw / pr, ph / pr);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    renderer.render(scene, thumbCam);
+    c.getContext("2d").drawImage(src, 0, src.height - ph, pw, ph, 0, 0, w, h);
+  } finally {
+    renderer.setScissorTest(false);
+    renderer.setViewport(viewport);
+    renderer.setClearColor(clear, alpha);
+    if (temp) {
+      scene.remove(temp);
+      dispose(temp);
+      scene.add(rod);
+    }
+    needsRender = true;
   }
-  needsRender = true;
   return c;
 }
 
@@ -1545,7 +1741,7 @@ function loop() {
     const k = Math.max(0, (now - flash.t0) / 650);
     const glow = k >= 1 ? 0 : Math.sin(Math.PI * k) * 0.35;
     rod.traverse((o) => {
-      if (o.isMesh && flash.slots.includes(o.userData.slot) && o.material.emissive) o.material.emissive.setScalar(glow);
+      if (o.isMesh && !o.userData.shared && flash.slots.includes(o.userData.slot) && o.material.emissive) o.material.emissive.setScalar(glow);
     });
     if (k >= 1) flash = null;
     needsRender = true;
@@ -1604,9 +1800,11 @@ closet.addEventListener("click", (e) => {
   if (b.dataset.variant) return wear(currentTab, state[currentTab].item, +b.dataset.variant);
   if (b.dataset.upload) return openUpload(b.dataset.upload);
   if (b.dataset.refit) {
-    const c = CUSTOM.get(state[currentTab].item);
+    const id = state[currentTab].item, c = CUSTOM.get(id);
+    if (!c) return;
     c.rec.fit = { ...FIT_DEFAULT };
     setFit("size", 1);
+    saveFit(id);
     renderCloset();
     return;
   }
@@ -1623,6 +1821,7 @@ closet.addEventListener("change", (e) => {
   const k = e.target.dataset.fit;
   if (!k) return;
   if (k === "flip") setFit("flip", e.target.checked);
+  saveFit(state[currentTab].item);
   renderCloset();
 });
 
@@ -1645,7 +1844,6 @@ closet.addEventListener("pointerleave", () => {
   if (preview) tryOn(null);
 });
 
-let wordTimer = 0;
 closet.addEventListener("input", (e) => {
   const fk = e.target.dataset.fit;
   if (fk && fk !== "flip") {
@@ -1657,30 +1855,27 @@ closet.addEventListener("input", (e) => {
   const k = e.target.dataset.word;
   if (!k) return;
   clearTimeout(wordTimer);
-  const before = JSON.stringify(state);
+  if (wordBefore === null) wordBefore = JSON.stringify(state);
   state.words[k] = e.target.value;
   $("title").textContent = state.words.name.trim() || "OPENROD";
   showRod(state);
-  wordTimer = setTimeout(() => {
-    past.push(before);
-    future = [];
-    try {
-      localStorage.setItem(STORE + ".current", JSON.stringify(state));
-    } catch {}
-    $("undo").disabled = false;
-    $("redo").disabled = true;
-  }, 600);
+  wordTimer = setTimeout(flushWords, 600);
+});
+closet.addEventListener("focusout", (e) => {
+  if (e.target.dataset?.word) flushWords();
 });
 
 $("undo").addEventListener("click", () => {
+  flushWords();
   if (!past.length) return;
   future.push(JSON.stringify(state));
   state = sanitize(JSON.parse(past.pop()));
   afterChange(SLOTS);
 });
 $("redo").addEventListener("click", () => {
+  flushWords();
   if (!future.length) return;
-  past.push(JSON.stringify(state));
+  pushPast(JSON.stringify(state));
   state = sanitize(JSON.parse(future.pop()));
   afterChange(SLOTS);
 });
@@ -1712,7 +1907,13 @@ const LOOKS = STORE + ".looks";
 function readLooks() {
   try {
     const list = JSON.parse(localStorage.getItem(LOOKS) || "[]");
-    return Array.isArray(list) ? list : [];
+    if (!Array.isArray(list)) return [];
+    return list.filter((l) => l && typeof l === "object" && l.state && typeof l.state === "object").map((l) => ({
+      name: typeof l.name === "string" ? l.name.slice(0, 60) : "未命名搭配",
+      state: sanitize(l.state),
+      thumb: typeof l.thumb === "string" && l.thumb.startsWith("data:image/") ? l.thumb : "",
+      time: Number.isFinite(l.time) ? l.time : Date.now(),
+    }));
   } catch {
     return [];
   }
@@ -1725,6 +1926,7 @@ function snapshot(w = 320, h = 180) {
   c.width = w;
   c.height = h;
   const g = c.getContext("2d");
+  if (!src.width || !src.height) return c;
   const k = Math.max(w / src.width, h / src.height);
   g.drawImage(src, (w - src.width * k) / 2, (h - src.height * k) / 2, src.width * k, src.height * k);
   return c;
@@ -1775,7 +1977,11 @@ $("dbody").addEventListener("click", (e) => {
     toast("已换上这套搭配");
   } else if (b.dataset.del) {
     looks.splice(+b.dataset.del, 1);
-    localStorage.setItem(LOOKS, JSON.stringify(looks));
+    try {
+      localStorage.setItem(LOOKS, JSON.stringify(looks));
+    } catch {
+      toast("删除没成功");
+    }
     showLooks();
   } else if (b.dataset.download) {
     const a = document.createElement("a");
@@ -1784,8 +1990,8 @@ $("dbody").addEventListener("click", (e) => {
     a.click();
   } else if (b.dataset.link) {
     const url = location.href.split("#")[0] + "#look=" + btoa(unescape(encodeURIComponent(JSON.stringify(state))));
-    navigator.clipboard?.writeText(url).then(() => toast("搭配链接已复制"), () => toast("复制失败，请手动复制地址栏"));
-    history.replaceState(null, "", url);
+    const missing = SLOTS.some((slot) => CUSTOM.has(state[slot].item));
+    navigator.clipboard?.writeText(url).then(() => toast(missing ? "链接已复制。自制零件不在链接里，别的电脑上会换回默认款" : "搭配链接已复制"), () => toast("复制失败了"));
   }
 });
 
