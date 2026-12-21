@@ -1597,11 +1597,22 @@ function drawFrame(seq, frame, atTop) {
   svgNode(n,"text",{x:f.pad.l,y:16,"font-size":12,fill:"#41564d"},
     `举竿 ${frame.angle_deg.toFixed(1)}° · 挂重 ${Math.round(frame.load_g)} g · 最大应变为断裂值的 ${(frame.ratio*100).toFixed(0)}%（距竿底 ${Math.round(frame.worst_mm)} mm）`);
 }
+// 按时间播放：上升、停顿、回落各自的时长由速度选项决定，帧与帧之间线性插值，看起来连续
+function lerpFrame(a, b, u) {
+  const mix=(x,y)=>x+(y-x)*u;
+  return {load_g:mix(a.load_g,b.load_g),angle_deg:mix(a.angle_deg,b.angle_deg),ratio:mix(a.ratio,b.ratio),
+    worst_mm:u<0.5?a.worst_mm:b.worst_mm,worst_xy:u<0.5?a.worst_xy:b.worst_xy,
+    points:a.points.map((p,i)=>[mix(p[0],b.points[i][0]),mix(p[1],b.points[i][1])])};
+}
+function frameAt(up, x) {
+  // x 从 0 到 1 对应第一帧到最后一帧
+  const pos=Math.max(0,Math.min(1,x))*(up.length-1), i=Math.min(up.length-2,Math.floor(pos));
+  return lerpFrame(up[i],up[i+1],pos-i);
+}
 function playAnim(seq) {
-  const up=seq.frames, fps=25, hold=1200;
-  const order=[...up.map((f,i)=>[i,false]), ...Array(Math.round(hold/1000*fps)).fill([up.length-1,true]), ...up.slice(0,-1).reverse().map((f,i)=>[up.length-2-i,false])];
-  let k=0, last=0;
-  inv.anim={seq};
+  const up=seq.frames;
+  const rise=(Number($("inv-speed").value)||8)*1000, hold=Math.max(1500,rise*0.3);
+  inv.anim={seq,start:null};
   $("inv-stop").hidden=false;
   const top=up.at(-1);
   $("inv-animnote").textContent = seq.mode==="load"
@@ -1610,13 +1621,12 @@ function playAnim(seq) {
   $("inv-animnote").textContent += ` 断裂按最大纤维应变 ${(seq.strain_limit*100).toFixed(2)}% 估算，这是示例值，需要实测校准。`;
   const tick=time=>{
     if (!inv.anim || inv.anim.seq!==seq) return;
-    if (time-last>=1000/fps) {
-      last=time;
-      const [i,atTop]=order[k];
-      drawFrame(seq,up[i],atTop||i===up.length-1);
-      k++;
-      if (k>=order.length) { inv.anim=null; $("inv-stop").hidden=true; drawInv(); return; }
-    }
+    if (inv.anim.start==null) inv.anim.start=time;
+    const t=time-inv.anim.start;
+    if (t<rise) drawFrame(seq,frameAt(up,t/rise),false);
+    else if (t<rise+hold) drawFrame(seq,top,true);
+    else if (t<2*rise+hold) drawFrame(seq,frameAt(up,1-(t-rise-hold)/rise),false);
+    else { inv.anim=null; $("inv-stop").hidden=true; drawInv(); return; }
     inv.anim.raf=requestAnimationFrame(tick);
   };
   inv.anim.raf=requestAnimationFrame(tick);
