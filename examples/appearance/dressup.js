@@ -1050,7 +1050,9 @@ async function parsePart(rec) {
     return { rec, image: img };
   }
   const loader = await gltfLoader();
-  const gltf = await new Promise((resolve, reject) => loader.parse(rec.bytes, "", resolve, reject));
+  // 复制一份，确保是本页面自己的 ArrayBuffer（读取器用 instanceof 判断二进制格式）
+  const buf = new Uint8Array(rec.bytes).slice().buffer;
+  const gltf = await new Promise((resolve, reject) => loader.parse(buf, "", resolve, reject));
   const template = gltf.scene;
   let meshes = 0;
   template.traverse((o) => {
@@ -1521,10 +1523,12 @@ function render() {
   placeMarkers();
 }
 
-function loop(now) {
+function loop() {
   requestAnimationFrame(loop);
+  // 用 performance.now()：被节流的 iframe 里 rAF 给的时间戳可能比动画起点还早
+  const now = performance.now();
   if (tween) {
-    const k = Math.min(1, (now - tween.t0) / 650), e = 1 - Math.pow(1 - k, 3);
+    const k = Math.min(1, Math.max(0, (now - tween.t0) / 650)), e = 1 - Math.pow(1 - k, 3);
     const f = tween.from, t = tween.to;
     orbit.target.fromArray(f.target.map((a, i) => a + (t.target[i] - a) * e));
     orbit.dist = f.dist * Math.pow(t.dist / f.dist, e);
@@ -1538,7 +1542,7 @@ function loop(now) {
     needsRender = true;
   }
   if (flash && rod) {
-    const k = (now - flash.t0) / 650;
+    const k = Math.max(0, (now - flash.t0) / 650);
     const glow = k >= 1 ? 0 : Math.sin(Math.PI * k) * 0.35;
     rod.traverse((o) => {
       if (o.isMesh && flash.slots.includes(o.userData.slot) && o.material.emissive) o.material.emissive.setScalar(glow);
@@ -1864,4 +1868,4 @@ goView("handle", false);
 afterChange(null);
 $("loading").hidden = true;
 requestAnimationFrame(loop);
-window.__dressup = { state: () => state, goView, selectTab, render, wear };
+window.__dressup = { state: () => state, goView, selectTab, render, wear, scene, camera, orbit, renderer };

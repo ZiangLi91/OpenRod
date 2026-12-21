@@ -28,6 +28,8 @@ import workbench
 with workbench.local_server() as server:
     url = f"http://127.0.0.1:{server.server_port}"
     print(f"OpenRod 工作台：{url}（保持终端打开；Ctrl+C 停止）", flush=True)
+    if server.server_port != workbench.FIXED_PORT:
+        print("注意：常用端口被占用（可能已经开着一个工作台），这次换了临时端口。外观搭配里之前保存的搭配和上传的零件在这个窗口里看不到。", flush=True)
     threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
     try:
         server.serve_forever()

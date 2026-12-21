@@ -1,6 +1,7 @@
 """Serve the private OpenRod workbench on loopback. See docs/workbench.zh-CN.md."""
 
 import argparse
+import errno
 from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -10,6 +11,7 @@ import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 # Dense linear algebra here uses small matrices; avoid oversubscribing a laptop.
@@ -28,6 +30,8 @@ from openrod import strength
 
 HERE = Path(__file__).resolve().parent
 APPEARANCE = HERE.parent / "appearance"
+APPEARANCE_FILES = ("dressup.html", "dressup.js", "three.module.min.js", "GLTFLoader.js", "BufferGeometryUtils.js")
+FIXED_PORT = 47615
 PRESETS = ("lure", "fixed")
 METRICS = (
     "mass_g", "cg_mm", "frequency_hz", "compliance_mm_N",
@@ -397,8 +401,10 @@ def draft_zip(case):
 def local_server():
     """优先用固定端口，浏览器里存的外观搭配和自制零件下次启动还在；端口被占用时退回随机端口。"""
     try:
-        return HTTPServer(("127.0.0.1", 47615), Handler)
-    except OSError:
+        return HTTPServer(("127.0.0.1", FIXED_PORT), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
         return HTTPServer(("127.0.0.1", 0), Handler)
 
 
@@ -426,13 +432,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def appearance(self):
         """外观搭配标签页：examples/appearance 里的独立页面，嵌在工作台的 iframe 中。"""
-        name = self.path.removeprefix("/appearance/") or "dressup.html"
-        kinds = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
-        path = APPEARANCE / name
-        if "/" in name or name.startswith(".") or path.suffix not in kinds or not path.is_file():
+        name = urlsplit(self.path).path.removeprefix("/appearance/") or "dressup.html"
+        if name not in APPEARANCE_FILES:
             return self.json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
-        kind = kinds[path.suffix]
-        data = path.read_bytes()
+        kind = "text/html; charset=utf-8" if name.endswith(".html") else "text/javascript; charset=utf-8"
+        data = (APPEARANCE / name).read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
@@ -453,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             return self.reply((HERE / filename).read_bytes(), mime)
-        if self.path.startswith("/appearance/"):
+        if urlsplit(self.path).path.startswith("/appearance/"):
             return self.appearance()
         if self.path in [f"/api/preset/{name}" for name in PRESETS]:
             return self.json(preset(self.path.rsplit("/", 1)[1]))
