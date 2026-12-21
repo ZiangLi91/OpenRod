@@ -1525,8 +1525,10 @@ async function uploadGo(button) {
   err("正在读取…");
   let part;
   try {
-    const bytes = await file.arrayBuffer();
+    // 复制成本页面自己的 ArrayBuffer（文件可能来自别的窗口）
+    const bytes = new Uint8Array(await file.arrayBuffer()).slice().buffer;
     const rec = sanitizePartRecord({ id: "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), slot, name, kind: isImage ? "image" : "model", mime: file.type, bytes, fit: { ...FIT_DEFAULT }, time: Date.now() });
+    if (!rec) throw Error("文件内容不对");
     part = await parsePart(rec);
   } catch (e) {
     button.disabled = false;
