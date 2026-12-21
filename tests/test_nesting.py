@@ -100,6 +100,27 @@ class NestingTest(unittest.TestCase):
         self.assertLess(length, 260)          # boxes would need 402
         self.assertTrue(place[0][2] != place[1][2])
 
+    def test_partial_last_row_still_fits(self):
+        from openrod.manufacturing import develop
+        p = develop(100.000006, 10, 10, 0, 0)[0]          # 31.416 mm across
+        length, place = nesting.skyline([p, p], 31.5, 0, 1.000003)
+        self.assertAlmostEqual(length, 201.000015, places=5)
+
+    def test_vertical_gap_not_doubled(self):
+        r = np.array([[0., 0.], [100., 0.], [100., 10.], [0., 10.]])
+        length, place = nesting.skyline([r, r], 22, 0, 2)
+        self.assertAlmostEqual(length, 100)
+        self.assertGreaterEqual(abs(place[0][1] - place[1][1]), 12 - 1e-9)
+
+    def test_first_copy_matches_cut_row(self):
+        case = json.loads((ROOT / "examples/design/lure.json").read_text(encoding="utf-8"))["case"]
+        d = dict(case["design"], copies=2)
+        cuts, shapes, _, _ = plan(d, case["catalog"])
+        sheet = roll_layouts(d, case["catalog"], cuts, shapes)[0]
+        firsts = [q for q in sheet["pieces"] if q["copy"] == 1]
+        self.assertEqual([(q["x_mm"], q["y_mm"]) for q in firsts],
+                         [(c["roll_x_mm"], c["roll_y_mm"]) for c in cuts])
+
     def test_copies_validation(self):
         case = json.loads((ROOT / "examples/design/lure.json").read_text(encoding="utf-8"))["case"]
         for bad in (0, 51, 2.5, True):

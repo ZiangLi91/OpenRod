@@ -60,8 +60,11 @@ def profile(poly, res):
 
 
 def _grow(left, right, gap, res):
-    """Dilate row extents by the cutting gap in x and by whole rows in y."""
-    g = math.ceil(gap / res - 1e-9)
+    """Dilate row extents by half the cutting gap: gap/2 in x, whole rows in y.
+
+    Both neighbours are dilated, so together they keep at least ``gap`` apart.
+    """
+    g = math.ceil(gap / 2 / res - 1e-9)
     n = len(left)
     L = np.full(n + 2 * g, np.inf)
     R = np.full(n + 2 * g, -np.inf)
@@ -83,7 +86,8 @@ def skyline(pieces, width, edge, gap, *, res=1.0, orders=None, rules=("end", "le
     piece i, x and y of its min corner. Rows within ``edge`` of either roll
     edge stay empty.
     """
-    rows = int(math.floor((width - 2 * edge) / res + 1e-9))
+    usable = width - 2 * edge
+    rows = math.ceil(usable / res - 1e-9)     # the last row may be a partial band
     if rows <= 0:
         raise ValueError("Roll narrower than its edge margins")
     shapes, cache = [], {}
@@ -109,7 +113,7 @@ def skyline(pieces, width, edge, gap, *, res=1.0, orders=None, rules=("end", "le
     best = None
     for order in orders:
         for rule in rules:
-            run = _run(shapes, order, rows, rule)
+            run = _run(shapes, order, rows, rule, usable, res)
             if run is None:
                 continue
             length, place = run
@@ -121,9 +125,9 @@ def skyline(pieces, width, edge, gap, *, res=1.0, orders=None, rules=("end", "le
     return best
 
 
-def _run(shapes, order, rows, rule):
+def _run(shapes, order, rows, rule, usable, res):
     """One greedy pass. rule "end": smallest right end; "left": leftmost, then lowest."""
-    front = np.zeros(rows)          # rightmost occupied x per row, half gap included
+    front = np.full(rows, -np.inf)  # rightmost occupied x per row, half gap included
     place = [None] * len(shapes)
     length = 0.0
     for i in order:
@@ -142,6 +146,11 @@ def _run(shapes, order, rows, rule):
             Rf = np.where(np.isfinite(R), R, -np.inf)
             end = x + np.max(Rf)
             key = end + 1e-6 * x if rule == "end" else x + 1e-9 * np.arange(len(x))
+            # True height check: the piece's top must stay inside the usable width.
+            fits = np.arange(len(x)) * res + p[:, 1].max() <= usable + 1e-9
+            if not fits.any():
+                continue
+            key = np.where(fits, key, np.inf)
             j = int(np.argmin(key))
             cand = (float(key[j]), flip, float(x[j]), j, L, R, g, p)
             if choice is None or cand[0] < choice[0]:

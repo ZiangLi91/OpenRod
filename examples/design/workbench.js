@@ -660,26 +660,26 @@ function drawRolls({rolls,cuts}) {
     const choices=el("div","","rollchoices"), detail=el("p","","rollinfo");
     card.append(choices,detail);
     const entries=[];
-    function select(order) {
-      for(const [id,shape,control] of entries) {
-        shape.setAttribute("fill",order===id?"#dba16a":"#bedbd1");
+    function select(order, copy=1) {
+      for(const [id,shape,control,c] of entries) {
+        shape.setAttribute("fill",order!==id?"#bedbd1":c===copy?"#dba16a":"#ead0b4");
         control?.setAttribute("aria-pressed",String(order===id));
       }
       const p=cuts[order-1];
-      const spot=sheet.pieces.find(q=>q.order===order);
-      detail.textContent=`第 ${order} 层 · ${p.role} · ${p.shape==="sector"?"扇环":"矩形"}${spot.turned?" · 掉头 180°":""}　包围框左下角 (${spot.x_mm.toFixed(2)}, ${spot.y_mm.toFixed(2)}) mm　覆盖竿身 ${p.from_mm}–${p.to_mm} mm　搭接 ${p.lap_mm} mm　接缝 ${p.seam_deg}°　${p.prepreg_g.toFixed(2)} g`;
+      const spot=sheet.pieces.find(q=>q.order===order && q.copy===copy);
+      detail.textContent=`第 ${order} 层${n>1?` · 第 ${copy} 支`:""} · ${p.role} · ${p.shape==="sector"?"扇环":"矩形"}${spot.turned?" · 掉头 180°":""}　包围框左下角 (${spot.x_mm.toFixed(2)}, ${spot.y_mm.toFixed(2)}) mm　覆盖竿身 ${p.from_mm}–${p.to_mm} mm　搭接 ${p.lap_mm} mm　接缝 ${p.seam_deg}°　${p.prepreg_g.toFixed(2)} g`;
     }
     for(const {order,copy,points} of sheet.pieces) {
       const label="第 "+order+" 层 · "+cuts[order-1].angle_deg+"°"+(n>1?" · 第 "+copy+" 支":"");
       const shape=svgNode(view,"polygon",{points,stroke:"#18574d","vector-effect":"non-scaling-stroke"});
       svgNode(shape,"title",{},label);
-      shape.onclick=()=>select(order);
+      shape.onclick=()=>select(order,copy);
       let control=null;
       if(copy===1) {
         control=button("第 "+order+" 层 · "+cuts[order-1].angle_deg+"°",()=>select(order));
         choices.append(control);
       }
-      entries.push([order,shape,control]);
+      entries.push([order,shape,control,copy]);
     }
     select(sheet.pieces[0].order);
     host.append(card);

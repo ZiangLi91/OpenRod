@@ -98,6 +98,7 @@ class WorkbenchTest(unittest.TestCase):
         np.testing.assert_allclose((beam.W[:,2]-bare.W[:,2])/beam.h, expected, atol=1e-10)
         self.assertLess(tip_bend(rows, 1)[-1,1], tip_bend(rb, 1)[-1,1])
         result = workbench.static(self.case)
+        self.assertFalse([k for c in result["cuts"] for k in c if k.startswith("_")])
         self.assertLess(result["metrics"]["compliance_mm_N"], result["blank"]["compliance_mm_N"])
         guide = self.case["catalog"]["parts"]["kl16"]
         guide.update(toward_butt_mm=620, extra_EI_Nm2=2, EI_basis="synthetic")

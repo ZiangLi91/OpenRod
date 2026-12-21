@@ -156,7 +156,10 @@ def plan(design, catalog, *, pack=True):
         idx = [j for j, p in enumerate(design["plies"]) if p["material"] == key]
         pieces = [shapes[j] for j in idx for _ in range(copies)]
         old_len, old = nesting.boxes(pieces, roll, edge, gap)
-        new_len, new = nesting.skyline(pieces, roll, edge, gap)
+        try:
+            new_len, new = nesting.skyline(pieces, roll, edge, gap)
+        except ValueError:          # the box layout above already fits
+            new_len, new = math.inf, None
         length, place, method = (new_len, new, "shape") if new_len < old_len else (old_len, old, "boxes")
         for n, j in enumerate(idx):
             mine = place[n * copies:(n + 1) * copies]

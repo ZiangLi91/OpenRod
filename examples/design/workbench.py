@@ -170,7 +170,8 @@ def static(case):
     cuts, shapes, parts, _ = plan(case["design"], case["catalog"])
     return dict(
         rolls=roll_layouts(case["design"], case["catalog"], cuts, shapes),
-        metrics=metrics, blank=evaluate(case, bare=True)[0], curve=curve.tolist(), parts=parts, cuts=cuts,
+        metrics=metrics, blank=evaluate(case, bare=True)[0], curve=curve.tolist(), parts=parts,
+        cuts=[{k: v for k, v in c.items() if not k.startswith("_")} for c in cuts],
         stiffness=[[s["start_mm"], s["end_mm"], s["EI_Nm2"], s["blank_EI_Nm2"]] for s in sections],
     )
 
