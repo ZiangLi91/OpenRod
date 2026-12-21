@@ -84,6 +84,9 @@ def validate(case):
     number(tip, 0.1, root, "芯模梢径")
     number(d["edge_mm"], 0, 500, "卷材边距")
     number(d["gap_mm"], 0, 500, "裁片间距")
+    copies = d.get("copies", 1)
+    if not (isinstance(copies, int) and not isinstance(copies, bool) and 1 <= copies <= 50):
+        raise ValueError("一次排版支数应为 1–50 的整数")
     if not 1 <= len(d["plies"]) <= 16 or len(d["parts"]) > 16:
         raise ValueError("最多支持 16 层铺层和 16 组配件")
     breaks = {0, L}

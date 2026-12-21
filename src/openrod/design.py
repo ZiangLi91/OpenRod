@@ -13,7 +13,7 @@ from .mechanics import Beam, simulate
 
 def build(case, *, bare=False):
     d, c = case["design"], case["catalog"]
-    _, _, hardware, _ = plan(d, c)
+    _, _, hardware, _ = plan(d, c, pack=False)
     L = d["length_mm"]
     mesh = case["mesh_mm"]
     if not math.isfinite(mesh) or mesh <= 0:

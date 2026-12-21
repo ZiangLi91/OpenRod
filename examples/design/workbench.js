@@ -344,6 +344,7 @@ function editor(fresh = false) {
   field(advanced, "剪切修正系数", current.shear_factor, v => current.shear_factor = v);
   field(advanced, "卷材边距 mm", d.edge_mm, v => d.edge_mm = v);
   field(advanced, "裁片间距 mm", d.gap_mm, v => d.gap_mm = v);
+  field(advanced, "量产排版：一次排几支", d.copies ?? 1, v => d.copies = Math.max(1, Math.min(50, Math.round(v))), {id:"copies"});
   const motionRoot = $("motion-inputs");
   const advancedMotion = motionRoot.querySelector("details")?.open || false;
   motionRoot.replaceChildren();
@@ -637,14 +638,15 @@ $("bendtest").onclick = () => {
 function drawRolls({rolls,cuts}) {
   const host=$("cutout");
   host.replaceChildren();
-  $("cut-note").textContent="卷长方向 → 与纤维平行。按铺层编号选中裁片核对位置，坐标从卷材左下角量起。利用率按裁片面积除以整幅占用面积计算。";
+  $("cut-note").textContent="卷长方向 → 与纤维平行。裁片按真实外形紧凑排版，可以掉头 180°（标 ↻），但不会翻面，纤维方向不变。按铺层编号选中裁片核对位置，坐标从卷材左下角量起。利用率按裁片面积除以整幅占用面积计算。量产时在「高级」里设一次排几支，支数越多越省料。";
   rolls.forEach((sheet,index)=>{
     const card=el("section","","rollcard");
     const m=current.catalog.materials[sheet.material];
     const w=sheet.length_mm, h=sheet.width_mm;
-    const use=sheet.area_m2*1e8/(w*h);
-    card.append(el("h3",`卷 ${index+1} · ${m.supplier} · ${m.sku}`),
-      el("p",`用长 ${w.toFixed(2)} mm × 幅宽 ${h} mm　利用率 ${use.toFixed(1)}%　裁片合计 ${sheet.prepreg_g.toFixed(2)} g`));
+    const use=sheet.area_m2*1e8/(w*h), old=sheet.boxes_length_mm, n=sheet.copies||1;
+    const saved=old>w+1e-6?`　比按包围框排版（${old.toFixed(0)} mm，利用率 ${(sheet.area_m2*1e8/(old*h)).toFixed(1)}%）省 ${(100*(1-w/old)).toFixed(1)}% 卷长`:"";
+    card.append(el("h3",`卷 ${index+1} · ${m.supplier} · ${m.sku}${n>1?` · 一次排 ${n} 支`:""}`),
+      el("p",`用长 ${w.toFixed(2)} mm × 幅宽 ${h} mm　利用率 ${use.toFixed(1)}%${n>1?`　每支约 ${(w/n).toFixed(0)} mm`:""}　裁片合计 ${sheet.prepreg_g.toFixed(2)} g${saved}`));
     const view=svgNode(card,"svg",{viewBox:`0 0 ${w} ${h}`,role:"img","aria-label":"卷 "+(index+1)+" 裁片排版"});
     svgNode(view,"rect",{width:w,height:h,fill:"#edf1ed"});
     const margin=current.design.edge_mm;
@@ -656,18 +658,22 @@ function drawRolls({rolls,cuts}) {
     function select(order) {
       for(const [id,shape,control] of entries) {
         shape.setAttribute("fill",order===id?"#dba16a":"#bedbd1");
-        control.setAttribute("aria-pressed",String(order===id));
+        control?.setAttribute("aria-pressed",String(order===id));
       }
       const p=cuts[order-1];
-      detail.textContent=`第 ${order} 层 · ${p.role} · ${p.shape==="sector"?"扇环":"矩形"}　包围框左下角 (${p.roll_x_mm.toFixed(2)}, ${p.roll_y_mm.toFixed(2)}) mm　覆盖竿身 ${p.from_mm}–${p.to_mm} mm　搭接 ${p.lap_mm} mm　接缝 ${p.seam_deg}°　${p.prepreg_g.toFixed(2)} g`;
+      const spot=sheet.pieces.find(q=>q.order===order);
+      detail.textContent=`第 ${order} 层 · ${p.role} · ${p.shape==="sector"?"扇环":"矩形"}${spot.turned?" · 掉头 180°":""}　包围框左下角 (${spot.x_mm.toFixed(2)}, ${spot.y_mm.toFixed(2)}) mm　覆盖竿身 ${p.from_mm}–${p.to_mm} mm　搭接 ${p.lap_mm} mm　接缝 ${p.seam_deg}°　${p.prepreg_g.toFixed(2)} g`;
     }
-    for(const {order,points} of sheet.pieces) {
-      const label="第 "+order+" 层 · "+cuts[order-1].angle_deg+"°";
+    for(const {order,copy,points} of sheet.pieces) {
+      const label="第 "+order+" 层 · "+cuts[order-1].angle_deg+"°"+(n>1?" · 第 "+copy+" 支":"");
       const shape=svgNode(view,"polygon",{points,stroke:"#18574d","vector-effect":"non-scaling-stroke"});
       svgNode(shape,"title",{},label);
       shape.onclick=()=>select(order);
-      const control=button(label,()=>select(order));
-      choices.append(control);
+      let control=null;
+      if(copy===1) {
+        control=button("第 "+order+" 层 · "+cuts[order-1].angle_deg+"°",()=>select(order));
+        choices.append(control);
+      }
       entries.push([order,shape,control]);
     }
     select(sheet.pieces[0].order);

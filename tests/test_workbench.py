@@ -295,7 +295,9 @@ class WorkbenchTest(unittest.TestCase):
                     xy = np.array([list(map(float,p.split(","))) for p in piece["points"].split()])
                     lo, hi = xy.min(axis=0), xy.max(axis=0)
                     np.testing.assert_allclose([lo[0],sheet["width_mm"]-hi[1]],
-                        [row["roll_x_mm"], row["roll_y_mm"]], atol=1e-5)
+                        [piece["x_mm"], piece["y_mm"]], atol=1e-5)
+                    if piece["copy"] == 1:
+                        self.assertEqual([piece["x_mm"], piece["y_mm"]], [row["roll_x_mm"], row["roll_y_mm"]])
                     np.testing.assert_allclose(hi-lo,[row["feed_mm"],row["width_mm"]],atol=1.1e-5)
                 self.assertAlmostEqual(total,sheet["prepreg_g"])
             self.assertEqual(sorted(orders),list(range(1,len(result["cuts"])+1)))

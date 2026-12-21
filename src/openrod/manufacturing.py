@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from . import nesting
 from .assembly import seat_span
 
 
@@ -40,7 +41,8 @@ def develop(length, d0, d1, angle, lap):
     return p, area
 
 
-def plan(design, catalog):
+def plan(design, catalog, *, pack=True):
+    """Cut list, piece outlines, hardware and BOM. ``pack=False`` skips roll nesting."""
     L = design["length_mm"]
     D, d = design["mandrel_mm"]
     if not (L > 0 and D >= d > 0 and design["plies"]):
@@ -54,6 +56,7 @@ def plan(design, catalog):
     layers = []
     hardware = []
     totals = Counter()
+    packing = {}
     for i, p in enumerate(design["plies"], 1):
         a, b = p["span_mm"]
         if not (0 <= a < b <= L and 0 <= p["seam_deg"] < 360):
@@ -141,33 +144,28 @@ def plan(design, catalog):
             )
     if design["edge_mm"] < 0 or design["gap_mm"] < 0:
         raise ValueError("Negative cutting margin")
-    # Fixed orientation strip packing. Try lower-left corners without mirroring UD.
+    copies = design.get("copies", 1)
+    if not (isinstance(copies, int) and not isinstance(copies, bool) and 1 <= copies <= 50):
+        raise ValueError("Copies per layout must be a whole number 1-50")
+    # Shape-aware strip packing (see nesting.py). Fibre stays along +X: pieces
+    # may turn 180 degrees but are never mirrored. The older bounding-box
+    # packing is kept as a fallback and for comparison.
     gap, edge = design["gap_mm"], design["edge_mm"]
-    for key in dict.fromkeys(p["material"] for p in design["plies"]):
+    for key in dict.fromkeys(p["material"] for p in design["plies"]) if pack else ():
         roll = catalog["materials"][key]["roll_mm"]
-        boxes = []
-        for j in sorted(range(len(cuts)), key=lambda i: -cuts[i]["feed_mm"]):
-            if design["plies"][j]["material"] != key:
-                continue
-            row = cuts[j]
-            w, h = row["feed_mm"], row["width_mm"]
-            candidates = []
-            for x in [0] + [b[2] + gap for b in boxes]:
-                for y in [edge] + [b[3] + gap for b in boxes]:
-                    if y + h > roll - edge + 1e-8:
-                        continue
-                    if all(
-                        x >= r + gap
-                        or y >= t + gap
-                        or x + w + gap <= l
-                        or y + h + gap <= b
-                        for l, b, r, t in boxes
-                    ):
-                        candidates.append((x, y))
-            x, y = min(candidates)
-            row.update(roll_x_mm=x, roll_y_mm=y)
-            boxes.append((x, y, x + w, y + h))
-        totals[key] = max(b[2] for b in boxes)
+        idx = [j for j, p in enumerate(design["plies"]) if p["material"] == key]
+        pieces = [shapes[j] for j in idx for _ in range(copies)]
+        old_len, old = nesting.boxes(pieces, roll, edge, gap)
+        new_len, new = nesting.skyline(pieces, roll, edge, gap)
+        length, place, method = (new_len, new, "shape") if new_len < old_len else (old_len, old, "boxes")
+        for n, j in enumerate(idx):
+            mine = place[n * copies:(n + 1) * copies]
+            x, y, flip = mine[0]
+            cuts[j].update(roll_x_mm=x, roll_y_mm=y, turned=bool(flip))
+            cuts[j]["_copies"] = [(float(a), float(b), bool(c)) for a, b, c in mine]
+            cuts[j]["_boxes_length_mm"] = old_len
+        totals[key] = length
+        packing[key] = dict(method=method, length_mm=length, boxes_length_mm=old_len, copies=copies)
     bom = []
     for key, length in totals.items():
         m = catalog["materials"][key]
@@ -175,7 +173,7 @@ def plan(design, catalog):
             dict(
                 supplier=m["supplier"],
                 item=m["sku"],
-                qty=length / 1000,
+                qty=length / 1000 / packing[key]["copies"],
                 unit="roll_m",
                 source=m["source"],
             )
@@ -195,20 +193,30 @@ def plan(design, catalog):
 
 
 def roll_layouts(design, catalog, cuts, shapes):
-    """Roll coordinates in millimetres, with SVG origin at the upper left."""
+    """Roll coordinates in millimetres, with SVG origin at the upper left.
+
+    With ``design["copies"]`` > 1 the sheet holds that many rods' pieces.
+    """
     groups = {}
+    copies = design.get("copies", 1)
     for ply, row, poly in zip(design["plies"], cuts, shapes, strict=True):
         key = ply["material"]
         mat = catalog["materials"][key]
         width = mat["roll_mm"]
-        group = groups.setdefault(key, dict(material=key, width_mm=width,
+        group = groups.setdefault(key, dict(material=key, width_mm=width, copies=copies,
             length_mm=0, area_m2=0, prepreg_g=0, pieces=[]))
-        xy = poly + [row["roll_x_mm"], row["roll_y_mm"]]
-        points = " ".join(f"{x:.5f},{width-y:.5f}" for x, y in xy)
-        group["pieces"].append(dict(order=row["order"], points=points))
-        group["length_mm"] = max(group["length_mm"], row["roll_x_mm"] + row["feed_mm"])
-        group["area_m2"] += row["area_m2"]
-        group["prepreg_g"] += row["prepreg_g"]
+        spots = row.get("_copies") or [(row["roll_x_mm"], row["roll_y_mm"], row.get("turned", False))]
+        for copy, (x, y, flip) in enumerate(spots, 1):
+            xy = (nesting.turned(poly) if flip else poly) + [x, y]
+            points = " ".join(f"{u:.5f},{width-v:.5f}" for u, v in xy)
+            group["pieces"].append(dict(order=row["order"], copy=copy, turned=bool(flip),
+                x_mm=x, y_mm=y, points=points))
+            group["length_mm"] = max(group["length_mm"], x + row["feed_mm"])
+            group["area_m2"] += row["area_m2"]
+            group["prepreg_g"] += row["prepreg_g"]
+    for group in groups.values():
+        rows = [r for p, r in zip(design["plies"], cuts) if p["material"] == group["material"]]
+        group["boxes_length_mm"] = rows[0].get("_boxes_length_mm", group["length_mm"])
     return list(groups.values())
 
 
@@ -258,13 +266,14 @@ def export(design, catalog, out):
                     "part,kind,brand,model,size,x_mm,blank_od_mm,radial_gap_mm,seat_start_mm,seat_end_mm,seat_od_mm,max_blank_od_mm,min_radial_gap_mm,mass_g,review\n"
                 )
             if rows:
-                w = csv.DictWriter(f, fieldnames=rows[0])
+                w = csv.DictWriter(f, fieldnames=[k for k in rows[0] if not k.startswith("_")])
                 w.writeheader()
                 for row in rows:
                     w.writerow(
                         {
                             k: round(v, 6) if isinstance(v, float) else v
                             for k, v in row.items()
+                            if not k.startswith("_")
                         }
                     )
     for group, sheet in enumerate(roll_layouts(design, catalog, cuts, shapes), 1):
@@ -274,8 +283,9 @@ def export(design, catalog, out):
         for piece in sheet["pieces"]:
             row = cuts[piece["order"] - 1]
             paths.append(f'<polygon points="{piece["points"]}"/>')
+            tag = f'P{row["order"]}' + (f'-{piece["copy"]}' if sheet["copies"] > 1 else "")
             marks.append(
-                f'<text x="{row["roll_x_mm"] + 2}" y="{roll - row["roll_y_mm"] + 4}">P{row["order"]} / {row["angle_deg"]}°</text>'
+                f'<text x="{piece["x_mm"] + 2}" y="{roll - piece["y_mm"] - 2}">{tag} / {row["angle_deg"]}°{" ↻" if piece["turned"] else ""}</text>'
             )
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{length}mm" height="{roll}mm" viewBox="0 0 {length} {roll}"><title>DRAFT {escape(m["sku"])} · fibre +X</title><g id="outline" fill="#d6e9e5" stroke="#12525b" stroke-width=".2">{"".join(paths)}</g><g id="notes" font-size="3">{"".join(marks)}</g></svg>'
         (out / f"roll-{group}.svg").write_text(svg, encoding="utf-8")

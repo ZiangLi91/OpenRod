@@ -36,18 +36,21 @@ class Manufacturing(unittest.TestCase):
         self.assertAlmostEqual(
             rows[1]["butt_arc_mm"] - rows[0]["butt_arc_mm"], math.pi * 0.3
         )
-        for i, r in enumerate(rows):
-            x, y = r["roll_x_mm"], r["roll_y_mm"]
-            self.assertLessEqual(y + r["width_mm"], 285)
-            self.assertLessEqual(x + r["feed_mm"], bom[0]["qty"] * 1000 + 1e-8)
-            for s in rows[:i]:
-                u, v = s["roll_x_mm"], s["roll_y_mm"]
-                self.assertTrue(
-                    x >= u + s["feed_mm"] + 5
-                    or y >= v + s["width_mm"] + 5
-                    or u >= x + r["feed_mm"] + 5
-                    or v >= y + r["width_mm"] + 5
-                )
+        from openrod.manufacturing import roll_layouts
+        from test_nesting import clearance
+        shapes = plan(self.design, self.catalog)[1]
+        sheet = roll_layouts(self.design, self.catalog, rows, shapes)[0]
+        self.assertAlmostEqual(sheet["length_mm"], bom[0]["qty"] * 1000)
+        polys = []
+        for r, piece in zip(rows, sheet["pieces"]):
+            self.assertEqual(piece["order"], r["order"])
+            self.assertLessEqual(r["roll_y_mm"] + r["width_mm"], 285 + 1e-8)
+            self.assertLessEqual(r["roll_x_mm"] + r["feed_mm"], sheet["length_mm"] + 1e-8)
+            xy = np.array([list(map(float, p.split(","))) for p in piece["points"].split()])
+            polys.append(xy)
+        for i in range(len(polys)):
+            for j in range(i):
+                self.assertGreaterEqual(clearance(polys[i], polys[j]), 5 - 1e-4)
 
     def test_roll_width(self):
         self.design["plies"][0]["angle_deg"] = 45
