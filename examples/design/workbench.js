@@ -22,7 +22,7 @@ const indicators = [...metrics,
 const indicator = key => indicators.find(([k]) => k === key);
 const goals = [["mass_g","整支竿更轻"],["swing_kg_m2","握点转动惯量更小"],["cg_mm","重心更靠近竿底"]];
 const limitEdge = 1e10;
-const pages = ["design", "casting", "search", "export-files"];
+const pages = ["design", "casting", "search", "export-files", "appearance"];
 const storageKey = "openrod.workbench.drafts.v1";
 let activePage, needsStatic = false, sweepResult, sweepPage = 0, showAll = false;
 let startMode = "lure";
@@ -111,6 +111,8 @@ function updatePageStatus() {
     status($("castempty").hidden ? "已显示当前设计的抛投结果。" : "抛投使用当前设计，不用先回去点「计算竿体」。");
   } else if (activePage === "search") {
     status(!sweepResult ? "用当前设计做底稿。先选目标，再点击「开始搜索」。":"已显示当前筛选结果。");
+  } else if (activePage === "appearance") {
+    status("外观搭配只看样子，不改竿体参数，也不影响计算结果。");
   } else {
     status("导出使用当前设计，不用先回去点「计算竿体」。");
   }
@@ -1328,7 +1330,7 @@ function drawReference(n, f, angle) {
   // 未受力时的竿（当前举竿角度）和导环位置
   const t=angle*Math.PI/180, ux=Math.cos(t), uy=-Math.sin(t);
   svgNode(n,"path",{d:`M${X(0)} ${Y(0)}L${X(L*ux)} ${Y(L*uy)}`,stroke:"#41564d","stroke-dasharray":"8 4","stroke-width":1.2,opacity:.7});
-  svgNode(n,"text",{x:X(L*ux)+4,y:Y(L*uy)-4,"font-size":10,fill:"#41564d"},"未受力 "+angle+"°");
+  if (angle>0) svgNode(n,"text",{x:X(L*ux)+4,y:Y(L*uy)-4,"font-size":10,fill:"#41564d"},"未受力 "+angle+"°");
   for (const part of current.design.parts||[]) for (const s of part.positions_mm||[]) {
     const g=svgNode(n,"g");
     svgNode(g,"circle",{cx:X(s*ux),cy:Y(s*uy),r:2.2,fill:"#81968b"});
@@ -1507,7 +1509,7 @@ function showInverse(res, mode) {
   $("inverseempty").hidden=true;
   const labels=Object.fromEntries(inv.fields.map(f=>[f.path,f.label]));
   if (mode==="solve") {
-    host.append(el("p",res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g）。"
+    host.append(el("p",res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g，调性 ±0.01）。"
       : "没能完全凑到。下面是这次搜索找到的最佳方案"+(res.termination==="rounding"?"（按制造精度取整后略超容差）":"")+"。"));
     if (res.underdetermined || !res.identifiable)
       host.append(el("p","提示：目标点比勾选的参数少，或者在这个方案附近，这些目标还确定不了每个参数，可能有别的组合也差不多。想要更确定的答案，可以多放一个不同挂重、不同角度或不同位置的点，或者填上竿重。","helper"));
