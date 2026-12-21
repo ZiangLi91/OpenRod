@@ -153,15 +153,34 @@
       <div class="workspace" id="inverse-area">
         <section class="panel editor" aria-label="反推条件">
           <div class="panel-heading"><div><p class="eyebrow">按手感反推</p><h2>想要它怎么弯</h2></div></div>
-          <p class="helper">竿底水平夹住，竿尖挂重物。在右边的图上拖动圆点，告诉程序你想让竿在哪里弯多少，程序会调整勾选的参数去凑。也可以直接改参数的值，点「按这些值出图」看它会怎么弯。用的是大挠度静载模型，和第 01 页的静载试验一样。</p>
+          <p class="helper">竿底按「举竿角度」夹住，竿尖挂重物竖直向下。在右边的图上拖动圆点，告诉程序你想让竿在哪里弯到哪，程序会调整勾选的参数去凑。也可以直接改参数的值，点「按这些值出图」看它会怎么弯。</p>
           <label>试件<select id="inv-specimen"><option value="bare">裸胚</option><option value="assembled">成品</option></select></label>
           <label class="checkline"><input id="inv-gravity" type="checkbox"> 计入所选试件自重</label>
-          <label>新加目标点的挂重 g<input id="inv-load" type="number" min="0.1" max="5000" step="any" value="200"></label>
+          <div class="inv-slider">
+            <label for="inv-angle">举竿角度 °</label>
+            <input id="inv-angle" type="range" min="0" max="90" step="1" value="0" aria-label="举竿角度滑块">
+            <input id="inv-angle-num" type="number" min="0" max="90" step="any" value="0" aria-label="举竿角度">
+          </div>
+          <div class="inv-slider">
+            <label for="inv-load-range">挂重 g</label>
+            <input id="inv-load-range" type="range" min="10" max="5000" step="10" value="200" aria-label="挂重滑块">
+            <input id="inv-load" type="number" min="0.1" max="20000" step="any" value="200" aria-label="挂重">
+          </div>
+          <p class="helper">滑块决定图上显示哪一组挂重和角度，也是新加目标点用的条件。不同角度的目标点可以同时存在，不在当前角度的会画得淡一些。</p>
           <label>目标竿重 g（可留空）<input id="inv-mass" type="number" min="0.1" max="5000" step="any"></label>
+          <h3>快慢调</h3>
+          <p id="inv-action-now" class="helper" aria-live="polite"></p>
+          <label class="checkline"><input id="inv-action-on" type="checkbox"> 把调性也作为反推目标</label>
+          <div class="inv-slider">
+            <label for="inv-action-target">目标调性</label>
+            <input id="inv-action-target" type="range" min="0.1" max="0.6" step="0.01" value="0.3" aria-label="目标调性">
+          </div>
+          <p id="inv-action-label" class="helper"></p>
+          <p class="helper">调性是 OpenRod 自定的比较指标：沿竿身的转角累计到一半时，那个位置离竿尖占全长的比例。越小越快调，0.2 左右约 8:2，0.3 约 7:3，0.4 约 6:4，0.5 约 5:5。调性会随挂重变化，所以按打开目标时的挂重和角度来算。</p>
           <details id="inv-text">
             <summary>用文字编辑目标点</summary>
-            <p class="helper">每行三个数，用逗号分隔：挂重 g，位置 mm，下垂 mm。位置是沿竿身距竿底的距离，留空表示竿尖。下垂相对水平线量，向下为正。</p>
-            <textarea id="inv-targets" rows="4" maxlength="2000" placeholder="100, , 280&#10;300, , 640&#10;300, 1000, 154"></textarea>
+            <p class="helper">每行四个数，用逗号分隔：挂重 g，举竿角度 °（空 = 0），位置 mm（空 = 竿尖），下垂 mm。位置是沿竿身距竿底的距离；下垂是这一点在竿底以下多少 mm，在竿底以上就填负数。</p>
+            <textarea id="inv-targets" rows="4" maxlength="2000" placeholder="200, , , 540&#10;200, 45, , -850&#10;300, , 1000, 154"></textarea>
           </details>
           <h3>可以调整的参数</h3>
           <p class="helper">勾选的参数会被反推改动，范围是允许的上下限。「值」一栏可以手动改，再点「按这些值出图」。程序倾向于保留当前设计，结果只是这次搜索找到的最佳方案，不保证是唯一或最优的。</p>
@@ -172,7 +191,14 @@
         <section class="panel output">
           <div class="panel-heading"><div><p class="eyebrow">拖动圆点设目标</p><h2>弯曲形状</h2></div></div>
           <div id="inv-plot" class="plot inv-plot"></div>
-          <p class="helper" id="inv-hint">拖动圆点改目标。点图上空白处，按左边的「新加目标点的挂重」加一个点。双击圆点删除。选中圆点后可以用方向键微调：上下每次 1 mm，左右每次 5 mm，按住 Shift 放大 10 倍。</p>
+          <div class="inv-play">
+            <button id="inv-play-load" type="button">▶ 挂重：0 → 断裂 → 0</button>
+            <button id="inv-play-angle" type="button">▶ 角度：0° → 90° → 0°</button>
+            <button id="inv-stop" type="button" hidden>■ 停止</button>
+            <label>断裂应变 %<input id="inv-limit" type="number" min="0.05" max="5" step="any" value="1"></label>
+          </div>
+          <p id="inv-animnote" class="helper" aria-live="polite"></p>
+          <p class="helper" id="inv-hint">拖动圆点改目标。点图上空白处，按左边当前的挂重和角度加一个点。双击圆点删除。选中圆点后可以用方向键微调：上下每次 1 mm，左右每次 5 mm，按住 Shift 放大 10 倍。挂重播放用当前角度，从 0 加到估算的断裂挂重再退回；角度播放用当前挂重，从 0° 举到 90°，扛不住就停在断裂角度。</p>
           <div id="inverseempty" class="empty"><strong>还没有结果</strong><p>放好目标点，点「开始反推」。</p></div>
           <div id="inverseout" aria-live="polite"></div>
         </section>

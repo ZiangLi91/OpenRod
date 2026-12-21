@@ -1,7 +1,9 @@
 """Inverse design: adjust chosen design fields until static bends match targets.
 
-A target says: hang ``load_g`` from the tip, and the point ``x_mm`` along the
-rod (arc length from the butt clamp, default the tip) should drop ``drop_mm``.
+A target says: clamp the butt at ``angle_deg`` above horizontal (default 0),
+hang ``load_g`` from the tip, and the point ``x_mm`` along the rod (arc length
+from the butt clamp, default the tip) should sit ``drop_mm`` below the butt
+(negative = above it).
 The bend is the large-deflection solution from ``tip_bend``. Variables are
 explicit ``design.*`` fields with lower and upper bounds, the same paths that
 ``search`` uses. The solver is a bounded Levenberg-Marquardt on relative drop
@@ -33,7 +35,7 @@ def _get(case, path):
 
 
 def drop_at(points, x_mm):
-    """Downward deflection at arc length ``x_mm`` of a tip_bend polyline."""
+    """Height below the butt (mm, down positive) at arc length ``x_mm`` of a tip_bend polyline."""
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(points, axis=0).T))]
     if not 0 <= x_mm <= s[-1] * (1 + 1e-9):
         raise ValueError("Target position outside the rod")
@@ -41,11 +43,35 @@ def drop_at(points, x_mm):
 
 
 INDEX = re.compile(r"0|[1-9][0-9]*")
-DROP_KEYS = {"load_g", "drop_mm", "x_mm"}
+DROP_KEYS = {"load_g", "drop_mm", "x_mm", "angle_deg"}
 
 
 def _positive(v):
     return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+
+
+def action_of(points):
+    """Action: where the bend sits, as a fraction of the length measured from the tip.
+
+    Take the tangent angle along the bent rod. The point where half of the
+    total rotation (butt to tip) has built up is the bend centre; its distance
+    from the tip divided by the length is the action. Small = fast (bends near
+    the tip), large = slow (bends through the butt). Roughly 0.2 = 8:2,
+    0.3 = 7:3, 0.4 = 6:4, 0.5 = 5:5. An OpenRod definition for comparing
+    designs, not an industry standard.
+    """
+    d = np.diff(points, axis=0)
+    ds = np.hypot(d[:, 0], d[:, 1])
+    theta = np.arctan2(d[:, 1], d[:, 0])
+    s = np.r_[0.0, np.cumsum(ds)]
+    total = theta[-1] - theta[0]
+    if not total > 1e-9:
+        raise ValueError("Rod does not bend; action undefined")
+    # Rotation built up at each joint between links (joint i sits at s[i+1]).
+    rot = np.r_[0.0, theta[1:] - theta[0]]
+    joints = np.r_[s[1] / 2, s[1:-1]]
+    half = np.interp(total / 2, np.maximum.accumulate(rot), joints)
+    return float((s[-1] - half) / s[-1])
 
 
 def check(job, steps=None):
@@ -86,12 +112,30 @@ def check(job, steps=None):
             if not _positive(t["mass_g"]):
                 raise ValueError("Invalid target mass_g")
             continue
+        if "action" in t:
+            if not {"action", "load_g"} <= set(t) <= {"action", "load_g", "angle_deg"}:
+                raise ValueError("An action target is {action, load_g[, angle_deg]}")
+            a = t["action"]
+            if not _positive(a) or a >= 1:
+                raise ValueError("Invalid target action")
+            if not _positive(t["load_g"]):
+                raise ValueError("Invalid target load_g")
+            ang = t.get("angle_deg", 0)
+            if isinstance(ang, bool) or not isinstance(ang, (int, float)) or not 0 <= ang <= 90:
+                raise ValueError("Invalid target angle_deg")
+            continue
         if not {"load_g", "drop_mm"} <= set(t) <= DROP_KEYS:
             raise ValueError("A target is either {mass_g} or {load_g, drop_mm[, x_mm]}")
-        for key in t:
-            if not _positive(t[key]):
+        for key in ("load_g", "x_mm"):
+            if key in t and not _positive(t[key]):
                 raise ValueError(f"Invalid target {key}")
-    for key in ("tol_mm", "tol_g"):
+        d = t["drop_mm"]
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d):
+            raise ValueError("Invalid target drop_mm")
+        a = t.get("angle_deg", 0)
+        if isinstance(a, bool) or not isinstance(a, (int, float)) or not 0 <= a <= 90:
+            raise ValueError("Invalid target angle_deg")
+    for key in ("tol_mm", "tol_g", "tol_action"):
         if not _positive(job.get(key, 1.0)):
             raise ValueError(f"Invalid {key}")
     for key in ("bare", "gravity"):
@@ -115,10 +159,13 @@ def predict(case, targets, *, bare=True, gravity=False):
         if "mass_g" in t:
             out.append(nodal.sum() * 1000)
             continue
-        load = t["load_g"]
-        if load not in cache:
-            cache[load] = tip_bend(rows, load * G / 1000, masses)
-        out.append(drop_at(cache[load], t.get("x_mm", x[-1])))
+        key = (t["load_g"], t.get("angle_deg", 0))
+        if key not in cache:
+            cache[key] = tip_bend(rows, key[0] * G / 1000, masses, angle_deg=key[1])
+        if "action" in t:
+            out.append(action_of(cache[key]))
+        else:
+            out.append(drop_at(cache[key], t.get("x_mm", x[-1])))
     return np.array(out)
 
 
@@ -138,9 +185,11 @@ def solve(job, *, max_iter=40, validate_trial=None, steps=None):
     lo = np.array([job["variables"][p][0] for p in paths], float)
     hi = np.array([job["variables"][p][1] for p in paths], float)
     span = hi - lo
-    want = np.array([t.get("drop_mm", t.get("mass_g")) for t in targets], float)
-    tols = np.array([job.get("tol_mm", 1.0) if "drop_mm" in t else job.get("tol_g", 1.0)
+    want = np.array([t["drop_mm"] if "drop_mm" in t else t["action"] if "action" in t else t["mass_g"]
                      for t in targets], float)
+    tols = np.array([job.get("tol_mm", 1.0) if "drop_mm" in t
+                     else job.get("tol_action", 0.01) if "action" in t
+                     else job.get("tol_g", 1.0) for t in targets], float)
     start = np.array([_get(case, p) for p in paths], float)
     u0 = np.clip((start - lo) / span, 0, 1)
     pull = 1e-3  # weak preference for the starting design

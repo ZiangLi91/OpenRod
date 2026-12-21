@@ -349,23 +349,58 @@ class InverseEndpoint(unittest.TestCase):
                                    targets=[{"load_g": 100, "drop_mm": 280, "extra": 1}]), self.case)
 
 
+class AnimateEndpoint(unittest.TestCase):
+    def setUp(self):
+        self.case = workbench.validate(workbench.preset("lure")["case"])
+
+    def test_load_ramp_ends_at_break(self):
+        seq = workbench.animate(dict(mode="load", angle_deg=30), self.case)
+        self.assertEqual(seq["end"], "break")
+        self.assertEqual(seq["frames"][0]["load_g"], 0)
+        self.assertAlmostEqual(seq["frames"][-1]["ratio"], 1, delta=0.01)
+        self.assertTrue(all(f["ratio"] < 1 for f in seq["frames"][:-1]))
+        json.dumps(seq, allow_nan=False)
+
+    def test_angle_ramp_reaches_90_or_breaks(self):
+        light = workbench.animate(dict(mode="angle", load_g=200), self.case)
+        self.assertEqual(light["end"], "limit")
+        self.assertEqual(light["frames"][-1]["angle_deg"], 90)
+        heavy = workbench.animate(dict(mode="angle", load_g=4000), self.case)
+        self.assertEqual(heavy["end"], "break")
+        self.assertLess(heavy["top"], 90)
+        self.assertAlmostEqual(heavy["frames"][-1]["ratio"], 1, delta=0.01)
+
+    def test_rejects_bad_requests(self):
+        for body in (dict(mode="spin"), dict(mode="angle", load_g=0),
+                     dict(mode="load", strain_limit_pct=0), dict(mode="load", angle_deg=120)):
+            with self.assertRaises(ValueError):
+                workbench.animate(body, self.case)
+
+
 class CurvesEndpoint(unittest.TestCase):
     def test_curves_match_tip_bend(self):
         case = workbench.validate(workbench.preset("lure")["case"])
-        data = workbench.curves(dict(loads=[100, 300], targets=[{"load_g": 100, "drop_mm": 5}]), case)
-        self.assertEqual([c["load_g"] for c in data["curves"]], [100, 300])
+        data = workbench.curves(dict(cases=[{"load_g": 100}, {"load_g": 300, "angle_deg": 45}],
+                                     targets=[{"load_g": 100, "drop_mm": 5}]), case)
+        self.assertEqual([(c["load_g"], c["angle_deg"]) for c in data["curves"]], [(100, 0), (300, 45)])
+        self.assertLess(data["curves"][1]["points"][-1][1], 0)  # raised rod: tip above the butt
         _, _, rows, _ = workbench.build(case, bare=True)
         tip = workbench.tip_bend(rows, 0.1 * 9.81)[-1, 1]
         self.assertAlmostEqual(data["curves"][0]["points"][-1][1], tip, places=2)
-        self.assertAlmostEqual(data["curves"][0]["points"][-1][0], case["design"]["length_mm"], places=2)
+        self.assertAlmostEqual(data["curves"][0]["points"][-1][2], case["design"]["length_mm"], places=2)
+        self.assertTrue(0 < data["curves"][0]["action"] < 1)
         self.assertAlmostEqual(data["predicted"][0], tip, places=6)
         self.assertLessEqual(len(data["curves"][0]["points"]), 241)
         json.dumps(data, allow_nan=False)
 
     def test_rejects_bad_requests(self):
         case = workbench.validate(workbench.preset("lure")["case"])
-        for body in (dict(loads=[]), dict(loads=[0]), dict(loads=[100], bare="no"),
-                     dict(loads=list(range(1, 10))), dict(loads=[100], targets=[{"load_g": 1}])):
+        one = [{"load_g": 100}]
+        for body in (dict(cases=[]), dict(cases=[{"load_g": 0}]), dict(cases=one, bare="no"),
+                     dict(cases=[{"load_g": g} for g in range(1, 10)]),
+                     dict(cases=[{"load_g": 100, "angle_deg": 91}]),
+                     dict(cases=one, targets=[{"load_g": 1}]),
+                     dict(cases=one, targets=[{"action": 1.5, "load_g": 100}])):
             with self.assertRaises(ValueError):
                 workbench.curves(body, case)
 

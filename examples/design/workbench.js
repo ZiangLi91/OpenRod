@@ -456,7 +456,7 @@ function lock(locked) {
   $("motion-inputs").inert = locked;
   $("searchout").inert = locked;
   $("inverse-area").inert = locked;
-  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","inverse","inv-preview","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
+  for (const id of ["bendtest","specimen","gravity","tipforce","calculate","cast","draft","sweep","inverse","inv-preview","inv-play-load","inv-play-angle","lure","fixed","reset","import","export","export-page","preview"]) $(id).disabled=locked;
   $("calculate").textContent = locked ? "处理中…" : "计算竿体";
 }
 async function run(label, fn) {
@@ -1100,10 +1100,24 @@ $("file").onchange=async ()=>{
     await load(next.motion.mode,next,{job});
   }catch(e){status(e.message,"error");}
 };
-// 反推设计：从静载下垂目标反推芯模直径和铺层起止位置
-// 图上横轴是沿竿身的位置（弧长），纵轴是向下的下垂，与求解器的目标定义一致。
+// 反推设计：从静载目标反推芯模直径和铺层起止位置
+// 竿底按「举竿角度」夹住，竿尖挂重竖直向下。图上画的是竿的真实形状（等比例），
+// y 向下为正；目标点的「下垂」是该点在竿底以下多少 mm（在竿底以上为负）。
 const invColors=["#08735c","#bb720e","#3a5fb0","#9b3d8f","#5d7d1e","#a33b3b","#2f7f8f","#7a5a2a"];
-const inv={targets:[],base:null,baseKey:"",candidate:null,result:null,fields:[],drag:null};
+const inv={targets:[],base:null,baseKey:"",baseSeq:0,candidate:null,result:null,fields:[],drag:null,colors:new Map(),anim:null};
+const caseKey=(load,angle)=>load+"@"+angle;
+function invColor(load) {
+  if (!inv.colors.has(load)) inv.colors.set(load, invColors[inv.colors.size%invColors.length]);
+  return inv.colors.get(load);
+}
+function invAngle() {
+  const a=$("inv-angle-num").valueAsNumber;
+  return Number.isFinite(a) ? Math.max(0,Math.min(90,a)) : 0;
+}
+function invLoad() {
+  const g=$("inv-load").valueAsNumber;
+  return g>0 && g<=20000 ? g : null;
+}
 function inverseVariables() {
   if (!current) return [];
   const d=current.design, L=d.length_mm, out=[];
@@ -1118,15 +1132,15 @@ function inverseVariables() {
   });
   return out;
 }
-function invLoads() {
-  const extra=$("inv-load").valueAsNumber;
-  const loads=new Set(inv.targets.map(t=>t.load_g));
-  if (extra>0 && extra<=5000) loads.add(extra);
-  return [...loads].sort((a,b)=>a-b).slice(0,8);
-}
-function invColor(load) {
-  const loads=invLoads(), i=loads.indexOf(load);
-  return invColors[(i<0?0:i)%invColors.length];
+// 要画的挂重/角度组合：目标点用到的，加上滑块当前的那一组
+function invCases() {
+  const seen=new Map();
+  for (const t of inv.targets) seen.set(caseKey(t.load_g,t.angle_deg),{load_g:t.load_g,angle_deg:t.angle_deg});
+  const act=actionTarget();
+  if (act) seen.set(caseKey(act.load_g,act.angle_deg),{load_g:act.load_g,angle_deg:act.angle_deg});
+  const g=invLoad();
+  if (g) seen.set(caseKey(g,invAngle()),{load_g:g,angle_deg:invAngle()});
+  return [...seen.values()].slice(0,8);
 }
 function inverseEditor() {
   const host=$("inv-vars");
@@ -1155,11 +1169,8 @@ function inverseEditor() {
     return {path,label,box,value:inputs[0],low:inputs[1],high:inputs[2],original:value,step};
   });
   host.append(main, fold);
-  if (!inv.targets.length && current) {
-    // 默认给两个竿尖目标：当前设计挂 100 g 和 300 g 的下垂，之后再拖
-    inv.targets=[];
-    inv.seed=true;
-  }
+  if (!inv.targets.length && current) inv.seed=true;
+  stopAnim(false);
   inv.base=null; inv.baseKey="";
   invClear();
   refreshBase();
@@ -1176,28 +1187,51 @@ function invChanged() {
 }
 function syncText() {
   inv.textError=null;
-  $("inv-targets").value=inv.targets.map(t=>[t.load_g, t.x_mm ?? "", +t.drop_mm.toFixed(1)].join(", ")).join("\n");
+  $("inv-targets").value=inv.targets.map(t=>[t.load_g, t.angle_deg||"", t.x_mm ?? "", +t.drop_mm.toFixed(1)].join(", ")).join("\n");
 }
 function readText() {
   const out=[];
   const lines=$("inv-targets").value.split(/\n/).map(v=>v.trim()).filter(Boolean);
   for (const [i,line] of lines.entries()) {
     const f=line.split(/[,，\t]/).map(v=>v.trim());
-    const load=Number(f[0]), drop=Number(f[2]), pos=Number(f[1]);
-    const ok=v=>Number.isFinite(v) && v>0;
-    if (f.length!==3 || !f[0] || !f[2] || !ok(load) || !ok(drop) || (f[1] && !ok(pos)))
-      throw new Error("请检查目标第 "+(i+1)+" 行：挂重, 位置(可空), 下垂。");
-    out.push({load_g:load,x_mm:f[1]?Number(f[1]):null,drop_mm:drop});
+    const load=Number(f[0]), angle=f[1]?Number(f[1]):0, pos=Number(f[2]), drop=Number(f[3]);
+    const pos_ok=v=>Number.isFinite(v) && v>0;
+    if (f.length!==4 || !f[0] || !f[3] || !pos_ok(load) || load>20000 || !Number.isFinite(angle) || angle<0 || angle>90
+        || !Number.isFinite(drop) || (f[2] && !pos_ok(pos)))
+      throw new Error("请检查目标第 "+(i+1)+" 行：挂重, 角度(可空), 位置(可空), 下垂。");
+    out.push({load_g:load,angle_deg:angle,x_mm:f[2]?pos:null,drop_mm:drop});
   }
   return out;
 }
 function invFlags() {
   return {bare:$("inv-specimen").value==="bare",gravity:$("inv-gravity").checked};
 }
+// 调性（快慢调）：弯曲中心离竿尖占全长的比例，越小越快
+function actionName(a) {
+  if (a==null || !Number.isFinite(a)) return "—";
+  const name=a<=0.2?"超快调，约 8:2":a<=0.3?"快调，约 7:3":a<=0.4?"中快调，约 6:4":a<=0.5?"中调，约 5:5":"慢调";
+  return a.toFixed(2)+"（"+name+"）";
+}
+function actionTarget() {
+  if (!$("inv-action-on").checked) return null;
+  const v=$("inv-action-target").valueAsNumber;
+  return inv.actionCase ? {action:v,...inv.actionCase} : null;
+}
+function updateActionReadout() {
+  const box=$("inv-action-now");
+  if (!current) return box.textContent="";
+  const g=invLoad(), a=invAngle();
+  const base=g && findCurve(inv.base,g,a), cand=g && findCurve(inv.candidate,g,a);
+  box.textContent = !g ? "填好挂重后显示调性。" :
+    `举竿 ${a}°、挂 ${g} g 时：当前设计 ${actionName(base?.action)}`+(cand?`，新设计 ${actionName(cand.action)}`:"");
+  $("inv-action-label").textContent=actionName($("inv-action-target").valueAsNumber)+
+    (inv.actionCase?`，按 ${inv.actionCase.load_g} g、${inv.actionCase.angle_deg}° 计算`:"");
+}
 function apiTargets() {
   if (inv.textError) throw new Error(inv.textError);
   const targets=inv.targets.map(t=>{
     const o={load_g:t.load_g,drop_mm:+t.drop_mm.toFixed(2)};
+    if (t.angle_deg) o.angle_deg=t.angle_deg;
     if (t.x_mm!=null) o.x_mm=t.x_mm;
     return o;
   });
@@ -1205,25 +1239,31 @@ function apiTargets() {
     if (!$("inv-mass").validity.valid) throw new Error("目标竿重需填写有效数字。");
     targets.push({mass_g:$("inv-mass").valueAsNumber});
   }
+  const act=actionTarget();
+  if (act) targets.push(act);
   return targets;
 }
 async function refreshBase() {
   if (!current || needsStatic) { inv.base=null; inv.baseKey=""; return drawInv(); }
-  const loads=invLoads();
-  if (!loads.length) { inv.base=null; inv.baseKey=""; return drawInv(); }
-  const key=JSON.stringify([version,loads,invFlags()]);
+  const cases=invCases();
+  if (!cases.length) { inv.base=null; inv.baseKey=""; return drawInv(); }
+  const key=JSON.stringify([version,cases,invFlags()]);
   if (key===inv.baseKey) return drawInv();
-  // 条件变了：先撤掉不对应的旧曲线，再等新数据
-  inv.baseKey=key; inv.base=null; drawInv();
-  const seq=inv.baseSeq=(inv.baseSeq||0)+1;
+  inv.baseKey=key;
+  // 条件变了：保留同条件下已有的曲线，撤掉对不上的，再等新数据
+  const keep=new Set(cases.map(c=>caseKey(c.load_g,c.angle_deg)));
+  if (inv.base) inv.base={...inv.base,curves:inv.base.curves.filter(c=>keep.has(caseKey(c.load_g,c.angle_deg)) && inv.base.flags===JSON.stringify(invFlags()) && inv.base.version===version)};
+  drawInv();
+  const seq=++inv.baseSeq;
   try {
-    const data=await get("/api/curves",{case:current,loads,...invFlags()});
+    const flags=invFlags();
+    const data=await get("/api/curves",{case:current,cases,...flags});
     if (seq!==inv.baseSeq) return;
-    inv.base=data;
+    inv.base={...data,flags:JSON.stringify(flags),version};
     if (inv.seed) {
       inv.seed=false;
-      const c=data.curves[0];
-      inv.targets.push({load_g:c.load_g,x_mm:null,drop_mm:c.points.at(-1)[1]});
+      const c=data.curves[0], end=c.points.at(-1);
+      inv.targets.push({load_g:c.load_g,angle_deg:c.angle_deg,x_mm:null,drop_mm:end[1]});
       syncText();
     }
     drawInv();
@@ -1232,123 +1272,172 @@ async function refreshBase() {
     inv.baseKey=""; status(e.message,"error");
   }
 }
+// 曲线点为 [x, y, s]；按弧长 s 插值出该点的 [x, y]
 function curveAt(points, s) {
   let lo=0, hi=points.length-1;
-  if (s>=points[hi][0]) return points[hi][1];
-  while (hi-lo>1) { const m=(lo+hi)>>1; if (points[m][0]<s) lo=m; else hi=m; }
-  const [a,ya]=points[lo], [b,yb]=points[hi];
-  return ya+(yb-ya)*(s-a)/(b-a);
+  if (s>=points[hi][2]) return points[hi];
+  while (hi-lo>1) { const m=(lo+hi)>>1; if (points[m][2]<s) lo=m; else hi=m; }
+  const a=points[lo], b=points[hi], r=(s-a[2])/(b[2]-a[2]);
+  return [a[0]+(b[0]-a[0])*r, a[1]+(b[1]-a[1])*r, s];
 }
 function niceStep(range, count) {
   const raw=range/count, p=10**Math.floor(Math.log10(raw));
   return [1,2,2.5,5,10].map(m=>m*p).find(v=>v>=raw);
 }
+function findCurve(set, load, angle) {
+  return set?.curves.find(c=>c.load_g===load && c.angle_deg===angle);
+}
+// 坐标框：等比例，包含所有曲线、目标点和参考线
+function invFrame(extraPoints=[]) {
+  const L=current.design.length_mm;
+  let x0=0,x1=L*0.25,y0=-L*0.1,y1=L*0.1;
+  const take=([x,y])=>{x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);};
+  const ang=invAngle()*Math.PI/180;
+  take([L*Math.cos(ang),-L*Math.sin(ang)]);
+  for (const set of [inv.base,inv.candidate]) for (const c of set?.curves||[]) c.points.forEach(take);
+  for (const t of inv.targets) take([0,t.drop_mm]);
+  extraPoints.forEach(take);
+  const Wd=660, Ht=430, pad={l:58,r:20,t:34,b:40};
+  const W=Wd-pad.l-pad.r, H=Ht-pad.t-pad.b;
+  const mx=(x1-x0)*0.04+10, my=(y1-y0)*0.06+10;
+  x0-=mx; x1+=mx; y0-=my; y1+=my;
+  const k=Math.min(W/(x1-x0),H/(y1-y0));
+  const ox=pad.l+(W-k*(x1-x0))/2, oy=pad.t+(H-k*(y1-y0))/2;
+  return {L,Wd,Ht,pad,W,H,k,x0,x1,y0,y1,X:x=>ox+k*(x-x0),Y:y=>oy+k*(y-y0),
+          inv:(px,py)=>[(px-ox)/k+x0,(py-oy)/k+y0]};
+}
+function drawReference(n, f, angle) {
+  const {L,X,Y,x0,x1,y0,y1,pad,Wd,Ht}=f;
+  const step=niceStep(Math.max(x1-x0,y1-y0),8);
+  for (let x=Math.ceil(x0/step)*step;x<=x1;x+=step) {
+    svgNode(n,"path",{d:`M${X(x)} ${Y(y0)}V${Y(y1)}`,stroke:"#e2ebe5"});
+    svgNode(n,"text",{x:X(x),y:Y(y1)+14,"text-anchor":"middle","font-size":10,fill:"#6b746f"},Math.round(x));
+  }
+  for (let y=Math.ceil(y0/step)*step;y<=y1;y+=step) {
+    svgNode(n,"path",{d:`M${X(x0)} ${Y(y)}H${X(x1)}`,stroke:"#e2ebe5"});
+    svgNode(n,"text",{x:X(x0)-5,y:Y(y)+4,"text-anchor":"end","font-size":10,fill:"#6b746f"},Math.round(y));
+  }
+  // 水平线、竖直线和角度参考射线（30°、45°、60°、90°）
+  svgNode(n,"path",{d:`M${X(x0)} ${Y(0)}H${X(x1)}`,stroke:"#41564d","stroke-width":1.4});
+  svgNode(n,"text",{x:X(x1)-4,y:Y(0)-5,"text-anchor":"end","font-size":10,fill:"#41564d"},"水平线 0°");
+  for (const a of [30,45,60,90]) {
+    const r=L*1.02, t=a*Math.PI/180, ex=r*Math.cos(t), ey=-r*Math.sin(t);
+    svgNode(n,"path",{d:`M${X(0)} ${Y(0)}L${X(ex)} ${Y(ey)}`,stroke:"#c9d6ce","stroke-dasharray":"3 5"});
+    svgNode(n,"text",{x:X(ex)+(a===90?4:2),y:Y(ey)+(a===90?10:-2),"font-size":10,fill:"#7d8a83"},a+"°");
+  }
+  // 未受力时的竿（当前举竿角度）和导环位置
+  const t=angle*Math.PI/180, ux=Math.cos(t), uy=-Math.sin(t);
+  svgNode(n,"path",{d:`M${X(0)} ${Y(0)}L${X(L*ux)} ${Y(L*uy)}`,stroke:"#41564d","stroke-dasharray":"8 4","stroke-width":1.2,opacity:.7});
+  svgNode(n,"text",{x:X(L*ux)+4,y:Y(L*uy)-4,"font-size":10,fill:"#41564d"},"未受力 "+angle+"°");
+  for (const part of current.design.parts||[]) for (const s of part.positions_mm||[]) {
+    const g=svgNode(n,"g");
+    svgNode(g,"circle",{cx:X(s*ux),cy:Y(s*uy),r:2.2,fill:"#81968b"});
+    svgNode(g,"title",{},part.id+" · "+s+" mm");
+  }
+  // 竿底夹具
+  svgNode(n,"rect",{x:X(0)-6,y:Y(0)-6,width:12,height:12,fill:"#41564d",transform:`rotate(${-angle} ${X(0)} ${Y(0)})`});
+}
 function drawInv() {
   const host=$("inv-plot");
   if (!current) return host.replaceChildren();
-  const L=current.design.length_mm;
-  const Wd=660, Ht=410, left=62, right=18, top=40, bottom=46, W=Wd-left-right, H=Ht-top-bottom;
-  const n=svg("inv-plot",Ht,"弯曲形状与目标点：横轴为沿竿身位置，纵轴为下垂");
-  const all=[...(inv.base?.curves||[]),...(inv.candidate?.curves||[])];
-  let yMax=Math.max(50,...all.map(c=>c.points.at(-1)[1]),...inv.targets.map(t=>t.drop_mm));
-  if (inv.drag) yMax=Math.max(yMax,inv.drag.yMax);
-  yMax*=1.12;
-  inv.view={L,yMax,left,top,W,H};
-  const X=x=>left+W*x/L, Y=y=>top+H*y/yMax;
-  // 参考网格
-  const xs=niceStep(L,8), ys=niceStep(yMax,6);
-  for (let x=0;x<=L+1e-9;x+=xs) {
-    svgNode(n,"path",{d:`M${X(x)} ${top}V${top+H}`,stroke:"#e2ebe5"});
-    svgNode(n,"text",{x:X(x),y:top+H+16,"text-anchor":"middle","font-size":11,fill:"#4f605a"},Math.round(x));
-  }
-  for (let y=0;y<=yMax+1e-9;y+=ys) {
-    svgNode(n,"path",{d:`M${left} ${Y(y)}H${left+W}`,stroke:"#e2ebe5"});
-    svgNode(n,"text",{x:left-7,y:Y(y)+4,"text-anchor":"end","font-size":11,fill:"#4f605a"},+y.toFixed(1));
-  }
-  // 未受力的竿（水平参考线）、竿尖线、配件位置
-  svgNode(n,"path",{d:`M${left} ${Y(0)}H${X(L)}`,stroke:"#41564d","stroke-width":2});
-  svgNode(n,"text",{x:left+6,y:Y(0)-6,"font-size":11,fill:"#41564d"},"未受力的竿（水平线）");
-  svgNode(n,"path",{d:`M${X(L)} ${top}V${top+H}`,stroke:"#9aa9a1","stroke-dasharray":"4 4"});
-  svgNode(n,"text",{x:X(L)-4,y:top-8,"text-anchor":"end","font-size":11,fill:"#4f605a"},"竿尖 "+L+" mm");
-  for (const part of current.design.parts||[]) for (const x of part.positions_mm||[]) {
-    const g=svgNode(n,"g");
-    svgNode(g,"path",{d:`M${X(x)} ${Y(0)-5}v10`,stroke:"#81968b","stroke-width":1.5});
-    svgNode(g,"title",{},part.id+" · "+x+" mm");
-  }
-  svgNode(n,"text",{x:left,y:14,"font-size":11,fill:"#4f605a"},"下垂 mm（向下为正）");
-  svgNode(n,"text",{x:left+W,y:Ht-8,"text-anchor":"end","font-size":11,fill:"#4f605a"},"沿竿身距竿底的位置 mm");
-  // 曲线：当前设计虚线，反推/预览设计实线
-  for (const [set,dash,width] of [[inv.base,"6 4",1.8],[inv.candidate,"",2.6]]) for (const c of set?.curves||[]) {
+  updateActionReadout();
+  if (inv.anim) return;
+  const f=invFrame();
+  inv.view=f;
+  const n=svg("inv-plot",f.Ht,"弯曲形状与目标点：竿的真实形状，y 向下");
+  svgNode(n,"rect",{x:0,y:0,width:f.Wd,height:f.Ht,fill:"transparent",class:"inv-bg"});
+  const angle=invAngle();
+  drawReference(n,f,angle);
+  const {X,Y}=f;
+  // 曲线：当前设计虚线，反推/预览设计实线；不是当前角度的组合画淡一些
+  for (const [set,dash,width] of [[inv.base,"6 4",1.8],[inv.candidate,"",2.8]]) for (const c of set?.curves||[]) {
+    const here=c.angle_deg===angle;
     svgNode(n,"polyline",{fill:"none",stroke:invColor(c.load_g),"stroke-width":width,"stroke-dasharray":dash,
-      opacity:dash&&inv.candidate?0.55:1,points:c.points.map(([s,y])=>X(s)+","+Y(y)).join(" ")});
-    if (dash && inv.candidate) continue;
-    const end=c.points.at(-1);
-    svgNode(n,"text",{x:X(end[0])-10,y:Y(end[1])+16,"font-size":10,fill:invColor(c.load_g),"text-anchor":"end"},c.load_g+" g");
-  }
-  // 目标点和误差参考线
-  const ref=inv.candidate||inv.base;
-  inv.targets.forEach((t,i)=>{
-    const x=t.x_mm??L, color=invColor(t.load_g);
-    const curve=ref?.curves.find(c=>c.load_g===t.load_g);
-    if (curve) {
-      const y=curveAt(curve.points,x), diff=y-t.drop_mm;
-      svgNode(n,"path",{d:`M${X(x)} ${Y(y)}V${Y(t.drop_mm)}`,stroke:color,"stroke-dasharray":"2 3"});
-      if (Math.abs(diff)>=0.5) svgNode(n,"text",{x:X(x)-10,y:(Y(y)+Y(t.drop_mm))/2+4,"text-anchor":"end","font-size":10,fill:color},(diff>0?"+":"")+diff.toFixed(1));
+      opacity:(here?1:.35)*(dash&&inv.candidate?.curves.length?0.6:1),points:c.points.map(([x,y])=>X(x)+","+Y(y)).join(" ")});
+    if (!(dash && inv.candidate?.curves.some(d=>d.load_g===c.load_g&&d.angle_deg===c.angle_deg))) {
+      const end=c.points.at(-1);
+      svgNode(n,"text",{x:X(end[0])+6,y:Y(end[1])+4,"font-size":10,fill:invColor(c.load_g),opacity:here?1:.5},c.load_g+" g"+(c.angle_deg?" · "+c.angle_deg+"°":""));
     }
-    svgNode(n,"path",{d:`M${left} ${Y(t.drop_mm)}H${X(x)}`,stroke:color,"stroke-dasharray":"1 4",opacity:.6});
-    const c=svgNode(n,"circle",{cx:X(x),cy:Y(t.drop_mm),r:7.5,fill:"#fff",stroke:color,"stroke-width":3,tabindex:0,class:"inv-point",
-      role:"slider","aria-label":`目标 ${i+1}：挂 ${t.load_g} g，${t.x_mm==null?"竿尖":t.x_mm+" mm 处"}，下垂 ${t.drop_mm.toFixed(1)} mm`});
+  }
+  // 目标点：横向位置取自对应曲线上的同一点，纵向是目标下垂
+  inv.targets.forEach((t,i)=>{
+    const color=invColor(t.load_g), here=t.angle_deg===angle;
+    const ref=findCurve(inv.candidate,t.load_g,t.angle_deg)||findCurve(inv.base,t.load_g,t.angle_deg);
+    const s=t.x_mm??f.L, a=t.angle_deg*Math.PI/180;
+    const p=ref?curveAt(ref.points,s):[s*Math.cos(a),-s*Math.sin(a)];
+    if (ref) {
+      const diff=p[1]-t.drop_mm;
+      svgNode(n,"path",{d:`M${X(p[0])} ${Y(p[1])}V${Y(t.drop_mm)}`,stroke:color,"stroke-dasharray":"2 3",opacity:here?1:.4});
+      if (Math.abs(diff)>=0.5) svgNode(n,"text",{x:X(p[0])-10,y:(Y(p[1])+Y(t.drop_mm))/2+4,"text-anchor":"end","font-size":10,fill:color,opacity:here?1:.5},(diff>0?"+":"")+diff.toFixed(1));
+    }
+    svgNode(n,"path",{d:`M${X(0)} ${Y(t.drop_mm)}H${X(p[0])}`,stroke:color,"stroke-dasharray":"1 4",opacity:here?.6:.2});
+    const c=svgNode(n,"circle",{cx:X(p[0]),cy:Y(t.drop_mm),r:7.5,fill:"#fff",stroke:color,"stroke-width":3,tabindex:0,class:"inv-point",opacity:here?1:.45,
+      role:"slider","aria-label":`目标 ${i+1}：举竿 ${t.angle_deg}°，挂 ${t.load_g} g，${t.x_mm==null?"竿尖":t.x_mm+" mm 处"}，在竿底以下 ${t.drop_mm.toFixed(1)} mm`});
     c.dataset.index=i;
-    svgNode(c,"title",{},`挂 ${t.load_g} g · ${t.x_mm==null?"竿尖":t.x_mm+" mm"} · 下垂 ${t.drop_mm.toFixed(1)} mm`);
+    svgNode(c,"title",{},`举竿 ${t.angle_deg}° · 挂 ${t.load_g} g · ${t.x_mm==null?"竿尖":t.x_mm+" mm"} · 竿底以下 ${t.drop_mm.toFixed(1)} mm`);
   });
-  svgNode(n,"rect",{x:left,y:top,width:W,height:H,fill:"transparent",class:"inv-bg"}).parentNode.prepend(n.lastChild);
   // 图例
-  const lg=svgNode(n,"g");
-  svgNode(lg,"path",{d:`M${left+W-250} ${14-4}h22`,stroke:"#41564d","stroke-dasharray":"6 4","stroke-width":1.8});
-  svgNode(lg,"text",{x:left+W-224,y:14,"font-size":10,fill:"#41564d"},"当前设计");
-  svgNode(lg,"path",{d:`M${left+W-168} ${14-4}h22`,stroke:"#41564d","stroke-width":2.6});
-  svgNode(lg,"text",{x:left+W-142,y:14,"font-size":10,fill:"#41564d"},"反推/预览");
-  svgNode(lg,"circle",{cx:left+W-80,cy:10,r:5,fill:"#fff",stroke:"#41564d","stroke-width":2});
-  svgNode(lg,"text",{x:left+W-70,y:14,"font-size":10,fill:"#41564d"},"目标点");
+  const lg=svgNode(n,"g"), ly=14, lx=f.Wd-f.pad.r;
+  svgNode(lg,"path",{d:`M${lx-262} ${ly-4}h22`,stroke:"#41564d","stroke-dasharray":"6 4","stroke-width":1.8});
+  svgNode(lg,"text",{x:lx-236,y:ly,"font-size":10,fill:"#41564d"},"当前设计");
+  svgNode(lg,"path",{d:`M${lx-180} ${ly-4}h22`,stroke:"#41564d","stroke-width":2.8});
+  svgNode(lg,"text",{x:lx-154,y:ly,"font-size":10,fill:"#41564d"},"反推/预览");
+  svgNode(lg,"circle",{cx:lx-88,cy:ly-4,r:5,fill:"#fff",stroke:"#41564d","stroke-width":2});
+  svgNode(lg,"text",{x:lx-78,y:ly,"font-size":10,fill:"#41564d"},"目标点");
+  svgNode(n,"text",{x:f.pad.l,y:ly,"font-size":10,fill:"#4f605a"},"单位 mm，等比例，向下为正");
 }
 function svgPoint(evt) {
   const svgEl=$("inv-plot").querySelector("svg"), pt=svgEl.createSVGPoint();
   pt.x=evt.clientX; pt.y=evt.clientY;
   const p=pt.matrixTransform(svgEl.getScreenCTM().inverse());
-  const {L,yMax,left,top,W,H}=inv.view;
-  return {s:(p.x-left)/W*L, y:(p.y-top)/H*yMax};
+  return inv.view.inv(p.x,p.y);
+}
+// 鼠标位置 → 弧长：取参考曲线上横坐标最接近的点；没有曲线时按未受力直线投影
+function stationFor(load, angle, x, y) {
+  const L=current.design.length_mm;
+  const ref=findCurve(inv.candidate,load,angle)||findCurve(inv.base,load,angle);
+  if (!ref) {
+    const a=angle*Math.PI/180;
+    return Math.max(1,Math.min(L,x*Math.cos(a)-y*Math.sin(a)));
+  }
+  let best=ref.points[0], d=Infinity;
+  for (const p of ref.points) { const e=Math.abs(p[0]-x); if (e<d) { d=e; best=p; } }
+  return best[2];
 }
 function placeTarget(t, s, y, snap=true) {
   // 鼠标：靠近竿尖 1% 内吸附到竿尖，其余按 5 mm 取整；键盘：按 1 mm 精确移动，不吸附
   const L=current.design.length_mm;
-  y=Math.max(0.1,Math.min(L,y));
+  y=Math.max(-L,Math.min(L,y));
   let x=snap ? (s>=L*0.99 ? L : Math.round(s/5)*5) : Math.round(s);
   x=Math.max(1,Math.min(L,x));
   t.x_mm = x>=L ? null : x;
   t.drop_mm=Math.round(y*10)/10;
 }
 $("inv-plot").addEventListener("pointerdown",evt=>{
-  if (running || !inv.view) return;
+  if (running || inv.anim || !inv.view) return;
   const c=evt.target.closest(".inv-point");
   if (c) {
     evt.preventDefault();
-    inv.drag={index:+c.dataset.index,moved:false,yMax:inv.view.yMax/1.12,id:evt.pointerId};
+    inv.drag={index:+c.dataset.index,moved:false,id:evt.pointerId,frame:inv.view};
     $("inv-plot").setPointerCapture(evt.pointerId);
     return;
   }
   if (!evt.target.closest(".inv-bg")) return;
-  const load=$("inv-load").valueAsNumber;
-  if (!(load>0 && load<=5000)) return status("请先填写 0.1–5000 g 的新点挂重。","error");
+  const load=invLoad();
+  if (!load) return status("请先填写 0.1–20000 g 的挂重。","error");
   if (inv.targets.length>=11) return status("最多 11 个目标点。","error");
-  const {s,y}=svgPoint(evt), t={load_g:load};
-  placeTarget(t,s,y);
+  const [x,y]=svgPoint(evt), t={load_g:load,angle_deg:invAngle()};
+  placeTarget(t,stationFor(load,t.angle_deg,x,y),y);
   inv.targets.push(t);
   syncText(); invChanged(); refreshBase();
 });
 $("inv-plot").addEventListener("pointermove",evt=>{
   if (!inv.drag || evt.pointerId!==inv.drag.id) return;
-  const {s,y}=svgPoint(evt);
-  placeTarget(inv.targets[inv.drag.index],s,y);
+  // 拖动时锁住坐标框，免得图跟着缩放
+  const keep=inv.view; inv.view=inv.drag.frame;
+  const [x,y]=svgPoint(evt); inv.view=keep;
+  const t=inv.targets[inv.drag.index];
+  placeTarget(t,stationFor(t.load_g,t.angle_deg,x,y),y);
   inv.drag.moved=true;
   drawInv();
 });
@@ -1364,13 +1453,13 @@ $("inv-plot").addEventListener("pointerup",endDrag);
 $("inv-plot").addEventListener("pointercancel",endDrag);
 $("inv-plot").addEventListener("dblclick",evt=>{
   const c=evt.target.closest(".inv-point");
-  if (!c || running) return;
+  if (!c || running || inv.anim) return;
   inv.targets.splice(+c.dataset.index,1);
   syncText(); invChanged(); refreshBase();
 });
 $("inv-plot").addEventListener("keydown",evt=>{
   const c=evt.target.closest(".inv-point");
-  if (!c || running) return;
+  if (!c || running || inv.anim) return;
   const t=inv.targets[+c.dataset.index], d=evt.shiftKey?10:1, L=current.design.length_mm;
   const moves={ArrowUp:[0,-d],ArrowDown:[0,d],ArrowLeft:[-d,0],ArrowRight:[d,0]};
   if (evt.key==="Delete"||evt.key==="Backspace") { evt.preventDefault(); inv.targets.splice(+c.dataset.index,1); syncText(); invChanged(); refreshBase(); return; }
@@ -1393,7 +1482,7 @@ function buildInverse() {
     variables[f.path]=[a,b];
   }
   if (!Object.keys(variables).length) throw new Error("请至少勾选一个可调参数。");
-  return {case:current,variables,targets,loads:invLoads(),...invFlags()};
+  return {case:current,variables,targets,cases:invCases(),...invFlags()};
 }
 function changedValues() {
   const changes={};
@@ -1421,16 +1510,17 @@ function showInverse(res, mode) {
     host.append(el("p",res.reached ? "凑到了：所有目标都在容差内（下垂 ±1 mm，竿重 ±0.5 g）。"
       : "没能完全凑到。下面是这次搜索找到的最佳方案"+(res.termination==="rounding"?"（按制造精度取整后略超容差）":"")+"。"));
     if (res.underdetermined || !res.identifiable)
-      host.append(el("p","提示：目标点比勾选的参数少，或者在这个方案附近，这些目标还确定不了每个参数，可能有别的组合也差不多。想要更确定的答案，可以多放一个不同挂重或不同位置的点，或者填上竿重。","helper"));
+      host.append(el("p","提示：目标点比勾选的参数少，或者在这个方案附近，这些目标还确定不了每个参数，可能有别的组合也差不多。想要更确定的答案，可以多放一个不同挂重、不同角度或不同位置的点，或者填上竿重。","helper"));
     if (!res.reached && res.at_bound.length) host.append(el("p","碰到范围边界的参数："+res.at_bound.map(p=>labels[p]||p).join("、")+"。放宽范围也许能更接近目标。","helper"));
   } else host.append(el("p","按左边填的参数值画出的弯曲形状。"));
   const tgt=apiTargets();
-  const L=current.design.length_mm;
   const fmt=(v,u)=>v==null||!Number.isFinite(v)?"—":v.toFixed(1)+" "+u;
+  const af=v=>v==null||!Number.isFinite(v)?"—":v.toFixed(2);
   const rows=tgt.map((t,i)=>"mass_g" in t
-    ? ["竿重","—",t.mass_g+" g",fmt(res.start?.[i],"g"),fmt(res.predicted?.[i],"g")]
-    : [t.load_g+" g",t.x_mm ?? "竿尖",t.drop_mm+" mm",fmt(res.start?.[i],"mm"),fmt(res.predicted?.[i],"mm")]);
-  if (rows.length) { const t1=el("div"); host.append(t1); table(t1,["挂重","位置 mm","目标","当前设计",mode==="solve"?"反推设计":"这组参数"],rows); }
+    ? ["竿重","—","—",t.mass_g+" g",fmt(res.start?.[i],"g"),fmt(res.predicted?.[i],"g")]
+    : "action" in t ? [t.load_g+" g",(t.angle_deg||0)+"°","调性",af(t.action),af(res.start?.[i]),af(res.predicted?.[i])]
+    : [t.load_g+" g",(t.angle_deg||0)+"°",t.x_mm ?? "竿尖",t.drop_mm+" mm",fmt(res.start?.[i],"mm"),fmt(res.predicted?.[i],"mm")]);
+  if (rows.length) { const t1=el("div"); host.append(t1); table(t1,["挂重","举竿角度","位置 mm","目标下垂","当前设计",mode==="solve"?"反推设计":"这组参数"],rows); }
   if (Number.isFinite(res.mass_g)) host.append(el("p","这组参数的竿重："+res.mass_g.toFixed(1)+" g（"+($("inv-specimen").value==="bare"?"裸胚":"成品")+"）","helper"));
   const changes=Object.entries(res.changes).filter(([p,v])=>v!==inv.fields.find(f=>f.path===p)?.original);
   const t2=el("div"); host.append(t2);
@@ -1439,6 +1529,7 @@ function showInverse(res, mode) {
 }
 function runInverse() {
   if (!current) return;
+  stopAnim();
   run("正在反推设计…",async live=>{
     invClear();
     const job=buildInverse();
@@ -1453,27 +1544,122 @@ function runInverse() {
   });
 }
 $("inverse").onclick=runInverse;
-$("inv-preview").onclick=()=>current&&run("正在按这些值计算弯曲…",async live=>{
+$("inv-preview").onclick=()=>current&&(stopAnim(),run("正在按这些值计算弯曲…",async live=>{
   invClear();
   const changes=changedValues();
-  const loads=invLoads(), targets=apiTargets();
-  if (!loads.length) throw new Error("请先放一个目标点，或填写新加目标点的挂重。");
-  const body={loads,targets,...invFlags()};
+  const cases=invCases(), targets=apiTargets();
+  if (!cases.length) throw new Error("请先放一个目标点，或填写挂重。");
+  const body={cases,targets,...invFlags()};
   const data=await get("/api/curves",{case:withChanges(changes),...body});
   const before=await get("/api/curves",{case:current,...body});
   if(!live()) return;
   inv.candidate=data;
-  showInverse({...data,changes,start:before.predicted,startMass:before.mass_g},"preview"); drawInv();
+  showInverse({...data,changes,start:before.predicted},"preview"); drawInv();
   status("已按这些值画出弯曲形状。");
-});
+}));
+// —— 播放：挂重 0→断裂→0，或举竿角度 0→90°（或断裂角）→0 ——
+function stopAnim(redraw=true) {
+  if (!inv.anim) return;
+  cancelAnimationFrame(inv.anim.raf);
+  inv.anim=null;
+  $("inv-stop").hidden=true;
+  $("inv-animnote").textContent="";
+  if (redraw) drawInv();
+}
+function ratioColor(r) {
+  // 绿 → 橙 → 红：最大应变占断裂应变的比例
+  const t=Math.max(0,Math.min(1,r));
+  const mix=(a,b,u)=>a.map((v,i)=>Math.round(v+(b[i]-v)*u));
+  const c=t<0.6?mix([8,115,92],[187,116,14],t/0.6):mix([187,116,14],[190,40,40],(t-0.6)/0.4);
+  return `rgb(${c.join(",")})`;
+}
+function drawFrame(seq, frame, atTop) {
+  const pts=seq.frames.flatMap(f=>f.points);
+  if (!seq.box) seq.box=invFrame(pts);
+  const f=seq.box, {X,Y}=f;
+  const n=svg("inv-plot",f.Ht,"弯曲动画");
+  drawReference(n,f,frame.angle_deg);
+  const color=ratioColor(frame.ratio);
+  svgNode(n,"polyline",{fill:"none",stroke:color,"stroke-width":3.2,"stroke-linecap":"round",
+    points:frame.points.map(([x,y])=>X(x)+","+Y(y)).join(" ")});
+  const [wx,wy]=frame.worst_xy;
+  const broke=atTop && seq.end==="break";
+  if (broke) {
+    const r=9;
+    svgNode(n,"path",{d:`M${X(wx)-r} ${Y(wy)-r}L${X(wx)+r} ${Y(wy)+r}M${X(wx)+r} ${Y(wy)-r}L${X(wx)-r} ${Y(wy)+r}`,stroke:"#be2828","stroke-width":3});
+    svgNode(n,"text",{x:X(wx)+12,y:Y(wy)-8,"font-size":13,"font-weight":700,fill:"#be2828"},"断裂");
+  } else svgNode(n,"circle",{cx:X(wx),cy:Y(wy),r:4.5,fill:color});
+  const tip=frame.points.at(-1);
+  svgNode(n,"path",{d:`M${X(tip[0])} ${Y(tip[1])}v${Math.min(40,f.Ht-Y(tip[1])-10)}`,stroke:"#41564d","stroke-width":1});
+  svgNode(n,"rect",{x:0,y:0,width:f.Wd,height:24,fill:"rgba(255,255,255,.88)"});
+  svgNode(n,"text",{x:f.pad.l,y:16,"font-size":12,fill:"#41564d"},
+    `举竿 ${frame.angle_deg.toFixed(1)}° · 挂重 ${Math.round(frame.load_g)} g · 最大应变为断裂值的 ${(frame.ratio*100).toFixed(0)}%（距竿底 ${Math.round(frame.worst_mm)} mm）`);
+}
+function playAnim(seq) {
+  const up=seq.frames, fps=25, hold=1200;
+  const order=[...up.map((f,i)=>[i,false]), ...Array(Math.round(hold/1000*fps)).fill([up.length-1,true]), ...up.slice(0,-1).reverse().map((f,i)=>[up.length-2-i,false])];
+  let k=0, last=0;
+  inv.anim={seq};
+  $("inv-stop").hidden=false;
+  const top=up.at(-1);
+  $("inv-animnote").textContent = seq.mode==="load"
+    ? (seq.end==="break" ? `举竿 ${top.angle_deg}° 时，约 ${Math.round(top.load_g)} g 达到断裂应变，位置在距竿底 ${Math.round(top.worst_mm)} mm 处。` : `挂到 ${Math.round(top.load_g)} g 还没达到断裂应变。`)
+    : (seq.end==="break" ? `挂 ${Math.round(top.load_g)} g 时，举到约 ${top.angle_deg.toFixed(1)}° 达到断裂应变，位置在距竿底 ${Math.round(top.worst_mm)} mm 处。` : `挂 ${Math.round(top.load_g)} g 能一直举到 90°，最大应变为断裂值的 ${(top.ratio*100).toFixed(0)}%。`);
+  $("inv-animnote").textContent += ` 断裂按最大纤维应变 ${(seq.strain_limit*100).toFixed(2)}% 估算，这是示例值，需要实测校准。`;
+  const tick=time=>{
+    if (!inv.anim || inv.anim.seq!==seq) return;
+    if (time-last>=1000/fps) {
+      last=time;
+      const [i,atTop]=order[k];
+      drawFrame(seq,up[i],atTop||i===up.length-1);
+      k++;
+      if (k>=order.length) { inv.anim=null; $("inv-stop").hidden=true; drawInv(); return; }
+    }
+    inv.anim.raf=requestAnimationFrame(tick);
+  };
+  inv.anim.raf=requestAnimationFrame(tick);
+}
+async function startAnim(mode) {
+  if (!current || running) return;
+  stopAnim(false);
+  const limit=$("inv-limit").valueAsNumber;
+  if (!(limit>=0.05 && limit<=5)) return status("断裂应变请填 0.05–5 %。","error");
+  const load=invLoad();
+  if (mode==="angle" && !load) return status("角度播放需要先填挂重。","error");
+  run(mode==="load"?"正在计算挂重从 0 到断裂的过程…":"正在计算举竿角度从 0° 增大的过程…",async live=>{
+    const seq=await get("/api/animate",{case:current,mode,load_g:load||0,angle_deg:invAngle(),strain_limit_pct:limit,...invFlags()});
+    if (!live()) return;
+    playAnim(seq);
+    status("正在播放。");
+  });
+}
+$("inv-play-load").onclick=()=>startAnim("load");
+$("inv-play-angle").onclick=()=>startAnim("angle");
+$("inv-stop").onclick=()=>stopAnim();
+// —— 滑块与数字框联动 ——
+let invTimer;
+function invSoon() { clearTimeout(invTimer); invTimer=setTimeout(refreshBase,120); }
+function linkPair(range, num, onChange) {
+  $(range).addEventListener("input",()=>{ $(num).value=$(range).value; onChange(); });
+  $(num).addEventListener("input",()=>{ if ($(num).validity.valid && $(num).value!=="") $(range).value=Math.min(+$(range).max,$(num).valueAsNumber); onChange(); });
+}
+linkPair("inv-angle","inv-angle-num",()=>{ stopAnim(false); drawInv(); invSoon(); });
+linkPair("inv-load-range","inv-load",()=>{ stopAnim(false); drawInv(); invSoon(); });
 $("inv-targets").oninput=()=>{
   invChanged();
   try { inv.targets=readText(); inv.textError=null; refreshBase(); }
   catch(e) { inv.textError=e.message; status(e.message,"error"); }
 };
-for (const id of ["inv-specimen","inv-gravity"]) $(id).addEventListener("change",()=>{ invChanged(); refreshBase(); });
+for (const id of ["inv-specimen","inv-gravity"]) $(id).addEventListener("change",()=>{ stopAnim(false); invChanged(); refreshBase(); });
 $("inv-mass").addEventListener("input",invChanged);
-$("inv-load").addEventListener("change",()=>{ invChanged(); refreshBase(); });
+// 打开调性目标或拖调性滑块时，记下当时的挂重和角度作为这个目标的条件
+function actionCaseNow() {
+  const g=invLoad();
+  inv.actionCase = g ? {load_g:g,angle_deg:invAngle()} : null;
+  if (!g && $("inv-action-on").checked) status("调性目标需要先填挂重。","error");
+}
+$("inv-action-on").addEventListener("change",()=>{ actionCaseNow(); invChanged(); refreshBase(); });
+$("inv-action-target").addEventListener("input",()=>{ if ($("inv-action-on").checked) actionCaseNow(); invChanged(); });
 $("inv-vars").addEventListener("input",invChanged);
 $("inv-vars").addEventListener("change",invChanged);
 showPage(location.hash.slice(1),false);

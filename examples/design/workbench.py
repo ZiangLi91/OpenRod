@@ -23,7 +23,8 @@ from openrod.motion import pose_driver
 from openrod.design import cast, evaluate, build, tip_bend
 from openrod.manufacturing import plan, roll_layouts
 from openrod.search import scan, write_case
-from openrod.inverse import solve as inverse_solve, predict as inverse_predict
+from openrod.inverse import solve as inverse_solve, predict as inverse_predict, action_of
+from openrod import strength
 
 HERE = Path(__file__).resolve().parent
 PRESETS = ("lure", "fixed")
@@ -223,27 +224,50 @@ def check_targets(targets, L):
         if set(t) == {"mass_g"}:
             number(t["mass_g"], 0.1, 5000, "目标竿重 g")
             continue
-        if not {"load_g", "drop_mm"} <= set(t) <= {"load_g", "x_mm", "drop_mm"}:
+        if "action" in t:
+            if not {"action", "load_g"} <= set(t) <= {"action", "load_g", "angle_deg"}:
+                raise ValueError("目标格式不对")
+            number(t["action"], 0.05, 0.95, "目标调性")
+            number(t["load_g"], 0.1, 20000, "挂重 g")
+            number(t.get("angle_deg", 0), 0, 90, "举竿角度")
+            continue
+        if not {"load_g", "drop_mm"} <= set(t) <= {"load_g", "x_mm", "drop_mm", "angle_deg"}:
             raise ValueError("目标格式不对")
-        number(t["load_g"], 0.1, 5000, "挂重 g")
-        number(t["drop_mm"], 0.1, L, "下垂 mm")
+        number(t["load_g"], 0.1, 20000, "挂重 g")
+        number(t["drop_mm"], -L, L, "下垂 mm")
+        if "angle_deg" in t:
+            number(t["angle_deg"], 0, 90, "举竿角度")
         if "x_mm" in t:
             number(t["x_mm"], 1, L, "位置 mm")
 
 
-def bend_curves(case, loads, bare, gravity):
-    """Drop along the rod (arc length mm, drop mm) for each load, at most ~240 points each."""
-    if not isinstance(loads, list) or not 1 <= len(loads) <= 8:
-        raise ValueError("请给出 1–8 个挂重")
+def load_cases(cases):
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 8:
+        raise ValueError("请给出 1–8 组挂重和角度")
+    out = []
+    for c in cases:
+        if not isinstance(c, dict) or not set(c) <= {"load_g", "angle_deg"}:
+            raise ValueError("挂重和角度格式不对")
+        out.append((number(c["load_g"], 0.1, 20000, "挂重 g"),
+                    number(c.get("angle_deg", 0), 0, 90, "举竿角度")))
+    return out
+
+
+def bend_curves(case, cases, bare, gravity):
+    """True bent shape (x, y down, arc length; mm) for each load and butt angle."""
     _, beam, rows, _ = build(case, bare=bare)
     nodal = beam.M[1::3, 1::3].sum(0)
     out = []
-    for load in loads:
-        number(load, 0.1, 5000, "挂重 g")
-        pts = tip_bend(rows, load * 9.81 / 1000, nodal if gravity else None)
+    for load, angle in load_cases(cases):
+        pts = tip_bend(rows, load * 9.81 / 1000, nodal if gravity else None, angle_deg=angle)
         s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]
         pick = np.unique(np.r_[np.linspace(0, len(s) - 1, min(len(s), 240)).round().astype(int), len(s) - 1])
-        out.append(dict(load_g=load, points=np.column_stack([s[pick], pts[pick, 1]]).round(3).tolist()))
+        try:
+            act = action_of(pts)
+        except ValueError:
+            act = None
+        out.append(dict(load_g=load, angle_deg=angle, action=act,
+                        points=np.column_stack([pts[pick], s[pick]]).round(3).tolist()))
     return dict(curves=out, mass_g=float(nodal.sum() * 1000))
 
 
@@ -256,13 +280,29 @@ def flags(body):
 
 def curves(body, case):
     bare, gravity = flags(body)
-    data = bend_curves(case, body["loads"], bare, gravity)
+    data = bend_curves(case, body["cases"], bare, gravity)
     targets = body.get("targets", [])
     if not isinstance(targets, list) or len(targets) > 12:
         raise ValueError("最多 12 个目标")
     check_targets(targets, case["design"]["length_mm"])
     data["predicted"] = inverse_predict(case, targets, bare=bare, gravity=gravity).tolist() if targets else []
     return data
+
+
+def animate(body, case):
+    """Load ramp to the estimated break, or butt-angle ramp to 90 degrees or the break."""
+    bare, gravity = flags(body)
+    mode = body["mode"]
+    if mode not in ("load", "angle"):
+        raise ValueError("未知的播放方式")
+    load = number(body.get("load_g", 0), 0, 20000, "挂重 g")
+    if mode == "angle" and load <= 0:
+        raise ValueError("角度播放需要大于 0 的挂重")
+    angle = number(body.get("angle_deg", 0), 0, 90, "举竿角度")
+    limit = number(body.get("strain_limit_pct", 1.0), 0.05, 5, "断裂应变 %") / 100
+    _, beam, rows, _ = build(case, bare=bare)
+    masses = beam.M[1::3, 1::3].sum(0) if gravity else None
+    return strength.sequence(rows, mode, load, angle, masses, limit)
 
 
 def inverse(body, case):
@@ -292,12 +332,18 @@ def inverse(body, case):
     bare, gravity = flags(body)
     res = inverse_solve(
         dict(case=case, variables=variables, targets=targets, bare=bare,
-             gravity=gravity, tol_mm=1.0, tol_g=0.5),
+             gravity=gravity, tol_mm=1.0, tol_g=0.5, tol_action=0.01),
         validate_trial=validate, steps=steps,
     )
-    loads = sorted({t["load_g"] for t in targets if "load_g" in t} | set(body.get("loads", [])))
+    cases = list(body.get("cases", []))
+    for t in targets:
+        if "load_g" in t:
+            c = {"load_g": t["load_g"], "angle_deg": t.get("angle_deg", 0)}
+            # Keep the server's number type stable for the client's matching.
+            if c not in cases:
+                cases.append(c)
     found = res.pop("case")
-    res["curves"] = bend_curves(found, loads[:8], bare, gravity)["curves"] if loads else []
+    res["curves"] = bend_curves(found, cases[:8], bare, gravity)["curves"] if cases else []
     res["mass_g"] = float(inverse_predict(found, [{"mass_g": 1}], bare=bare)[0])
     return res
 
@@ -377,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed() or self.headers.get_content_type() != "application/json":
             return self.json({"error": "仅接受本机 JSON 请求"}, HTTPStatus.FORBIDDEN)
-        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft", "/api/inverse", "/api/curves"):
+        if self.path not in ("/api/bend", "/api/check", "/api/static", "/api/cast", "/api/sweep", "/api/draft", "/api/inverse", "/api/curves", "/api/animate"):
             return self.json({"error": "接口不存在"}, HTTPStatus.NOT_FOUND)
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -402,7 +448,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = {"/api/static": static, "/api/cast": cast_result,
                         "/api/sweep": lambda c: sweep(body, c),
                         "/api/inverse": lambda c: inverse(body, c),
-                        "/api/curves": lambda c: curves(body, c)}[self.path](case)
+                        "/api/curves": lambda c: curves(body, c),
+                        "/api/animate": lambda c: animate(body, c)}[self.path](case)
                 return self.json(data)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError, RecursionError, np.linalg.LinAlgError) as exc:
             return self.json({"error": f"算不了这份设计：{exc}"}, HTTPStatus.UNPROCESSABLE_ENTITY)

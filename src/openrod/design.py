@@ -263,44 +263,118 @@ def cast(case, *, include_path=False, include_drive=False):
     return result
 
 
-def tip_bend(rows, force_n, nodal_mass_kg=None):
+def tip_bend(rows, force_n, nodal_mass_kg=None, *, angle_deg=0.0):
     """Inextensible planar cantilever, fixed downward dead load and optional nodal gravity.
 
+    The butt is clamped at ``angle_deg`` above horizontal (0 = horizontal,
+    90 = vertical). Returns node coordinates in mm, x forward, y DOWN.
+    See ``bend_state`` for strains.
+    """
+    return bend_state(rows, force_n, nodal_mass_kg, angle_deg=angle_deg)["points"]
+
+
+def bend_state(rows, force_n, nodal_mass_kg=None, *, angle_deg=0.0, guess=None):
+    """Large-deflection static bend with link angles, curvature and fibre strain.
+
     Piecewise constant EI. Midpoint link angles, with half-link bending
-    compliances in series. Newton steps use a tridiagonal tangent.
+    compliances in series. Newton steps use a tridiagonal tangent. Angles are
+    measured downward from horizontal, so the butt link starts at -angle.
+    Returned ``strain`` is the bending strain at the outer fibre of each joint
+    (curvature x outer radius, the larger tube of the two neighbours), and
+    ``station_mm`` its arc length from the butt. ``guess`` is a previous
+    ``theta`` for continuation.
     """
     if not math.isfinite(force_n) or force_n < 0:
         raise ValueError("Invalid tip force")
+    if not (isinstance(angle_deg, (int, float)) and math.isfinite(angle_deg) and 0 <= angle_deg <= 90):
+        raise ValueError("Invalid butt angle")
     weights = np.zeros(len(rows)+1) if nodal_mass_kg is None else np.asarray(nodal_mass_kg)*9.81
     if weights.shape != (len(rows)+1,) or not np.all(np.isfinite(weights) & (weights >= 0)):
         raise ValueError("Invalid nodal mass")
     downstream = weights[::-1].cumsum()[::-1][1:]
-    lengths, compliance, forces = [], [], []
+    lengths, compliance, forces, radius = [], [], [], []
     for row, weight in zip(rows, downstream):
         length = row["end_mm"] - row["start_mm"]
         count = max(1, math.ceil(length / 2.5))
         forces.extend([force_n + weight] * count)
         lengths.extend([length / count] * count)
         compliance.extend([length / count / 1000 / row["EI_Nm2"]] * count)
+        radius.extend([row.get("od_mm", 0.0) / 2000] * count)
     ds = np.asarray(lengths)
     c = np.asarray(compliance)
     k = 2 / (c + np.r_[0, c[:-1]])
     load = np.asarray(forces) * ds / 1000
-    theta = np.zeros_like(ds)
-    for _ in range(40):
-        moment = k * np.diff(theta, prepend=0)
-        rhs = load * np.cos(theta) - moment + np.r_[moment[1:], 0]
+    base = -math.radians(angle_deg)
+    s_mid = np.cumsum(ds) - ds / 2
+    if guess is not None and len(guess) == len(ds):
+        theta = np.clip(np.asarray(guess, float), base, np.pi / 2)
+    else:
+        # A slight forward bow picks the forward branch when the butt is
+        # vertical and the straight rod is an (unstable) equilibrium.
+        theta = base + 1e-3 * s_mid / s_mid[-1]
+    def energy(th):
+        jump = th - np.r_[base, th[:-1]]
+        return 0.5 * np.dot(k, jump * jump) - np.dot(load, np.sin(th))
+
+    def factor(diag, off):
+        """LDL^T of a symmetric tridiagonal matrix; None if not positive definite."""
+        d = diag.copy()
+        for i in range(1, len(d)):
+            if d[i-1] <= 0:
+                return None
+            d[i] -= off[i] ** 2 / d[i-1]
+        return d if d[-1] > 0 else None
+
+    def solve_tri(d, off, rhs):
+        y = rhs.copy()
+        for i in range(1, len(y)):
+            y[i] -= off[i] / d[i-1] * y[i-1]
+        y[-1] /= d[-1]
+        for i in range(len(y)-2, -1, -1):
+            y[i] = (y[i] - off[i+1] * y[i+1]) / d[i]
+        return y
+
+    # Minimise the potential energy with a Newton method: shift the Hessian
+    # until it is positive definite, then backtrack on the energy. A stationary
+    # point with an indefinite Hessian (for example the straight vertical rod
+    # above its buckling load) is unstable, so nudge it forward and go on.
+    off = np.r_[0, -k[1:]]
+    for it in range(200):
+        moment = k * (theta - np.r_[base, theta[:-1]])
+        rhs = load * np.cos(theta) - moment + np.r_[moment[1:], 0]   # -dV/dtheta
         diag = k + np.r_[k[1:], 0] + load * np.sin(theta)
-        for i in range(1, len(k)):
-            ratio = k[i] / diag[i-1]
-            diag[i] -= ratio * k[i]
-            rhs[i] += ratio * rhs[i-1]
-        rhs[-1] /= diag[-1]
-        for i in range(len(k)-2, -1, -1):
-            rhs[i] = (rhs[i] + k[i+1] * rhs[i+1]) / diag[i]
-        # Stay on the primary equilibrium branch.
-        theta = np.clip(theta + rhs, 0, np.pi / 2)
-        if np.max(np.abs(rhs)) < 1e-9:
-            xy = np.column_stack((ds * np.cos(theta), ds * np.sin(theta)))
-            return np.vstack(([0., 0.], xy.cumsum(axis=0)))
-    raise ValueError("静载平衡未收敛")
+        shift = 0.0
+        d = factor(diag, off)
+        while d is None:
+            shift = max(2 * shift, 1e-8 * float(np.max(diag)))
+            d = factor(diag + shift, off)
+        step = solve_tri(d, off, rhs)
+        if shift == 0 and np.max(np.abs(step)) < 1e-9:
+            break
+        if np.max(np.abs(step)) < 1e-12:
+            # Stationary but unstable: push towards the forward bend.
+            theta = np.clip(theta + 1e-2 * s_mid / s_mid[-1], base, np.pi / 2)
+            continue
+        e0, t = energy(theta), 1.0
+        while t > 1e-6:
+            trial = np.clip(theta + t * step, base, np.pi / 2)
+            if energy(trial) <= e0 + 1e-14 * abs(e0):
+                break
+            t /= 2
+        theta = trial
+    else:
+        raise ValueError("静载平衡未收敛")
+    xy = np.column_stack((ds * np.cos(theta), ds * np.sin(theta)))
+    # Joint curvature: angle jump over the distance between link midpoints.
+    gap = (ds + np.r_[0, ds[:-1]]) / 2000
+    gap[0] = ds[0] / 2000
+    kappa = (theta - np.r_[base, theta[:-1]]) / gap
+    r = np.asarray(radius)
+    r_joint = np.maximum(r, np.r_[r[0], r[:-1]])
+    return dict(
+        points=np.vstack(([0., 0.], xy.cumsum(axis=0))),
+        theta=theta,
+        station_mm=np.r_[0, np.cumsum(ds)[:-1]],
+        curvature=kappa,
+        strain=np.abs(kappa) * r_joint,
+    )
