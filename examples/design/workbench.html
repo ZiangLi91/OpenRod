@@ -18,10 +18,9 @@
   </div>
   <nav class="workflow" aria-label="工作台分页">
     <a href="#design" data-page="design" aria-current="page"><span class="step">01</span><span><strong>竿体设计</strong><small>改参数，看竿体</small></span></a>
-    <a href="#casting" data-page="casting"><span class="step">02</span><span><strong>抛投模拟</strong><small>看饵速和线张力</small></span></a>
-    <a href="#search" data-page="search"><span class="step">03</span><span><strong>找方案</strong><small>设目标，比较结果</small></span></a>
-    <a href="#export-files" data-page="export-files"><span class="step">04</span><span><strong>导出文件</strong><small>保存设计和裁片</small></span></a>
-    <a href="#appearance" data-page="appearance"><span class="step">05</span><span><strong>外观搭配</strong><small>换装式挑外观</small></span></a>
+    <a href="#search" data-page="search"><span class="step">02</span><span><strong>找方案</strong><small>试抛、反推、比较方案</small></span></a>
+    <a href="#export-files" data-page="export-files"><span class="step">03</span><span><strong>导出文件</strong><small>保存设计和裁片</small></span></a>
+    <a href="#appearance" data-page="appearance"><span class="step">04</span><span><strong>外观搭配</strong><small>换装式挑外观</small></span></a>
   </nav>
   <div role="status" id="status" class="status" aria-live="polite">正在载入模板…</div>
   <div id="active-page" tabindex="-1" class="content">
@@ -45,11 +44,9 @@
             <div id="eiplot" class="plot"></div>
           </details>
           <details id="finish">
-            <summary>成品预览 · 配色、握把与轮帽</summary>
-            <div id="rodview" class="plot"></div>
+            <summary>握把与轮帽 · 尺寸、附加质量和配合</summary>
+            <p class="helper">颜色和外观样式请到「04 外观搭配」挑。这里只填会影响质量和装配的尺寸。</p>
             <div class="finishfields">
-              <label>竿身<input type="color" id="paint"></label>
-              <label>绑线与饰圈<input type="color" id="trim"></label>
               <label>握把<select id="grip"><option value="cork">软木</option><option value="eva">黑色 EVA</option><option value="wrap">缠带</option><option value="none">无</option></select></label>
               <label>后握长度 mm<input id="gripLength" type="number" min="0" max="1000"></label>
               <label>后握外径 mm<input id="gripDiameter" type="number" min="10" max="50" step="any"></label>
@@ -69,7 +66,7 @@
             <p id="sleeveInfo" aria-live="polite"></p>
             <div id="seatFit"></div>
             <p id="fitnote"></p>
-            <p>上图按站位展示，径向放大。下图为竿底局部。轮座中心按站位定位，全长和外径默认 100 × 20 mm，需按型号核实。轮帽位于前端。编辑后随 JSON 保存，制造包附外形草图。仅填写配件目录未包含的实测质量，默认 0 g。密度模式用圆筒估算值替代手填轮帽质量。光孔尺寸为示例，配合轴需实测，未考虑螺纹、偏心或外径公差。</p>
+            <p>轮座中心按站位定位，全长和外径默认 100 × 20 mm，需按型号核实。轮帽位于前端。编辑后随 JSON 保存，制造包附外形草图。仅填写配件目录未包含的实测质量，默认 0 g。密度模式用圆筒估算值替代手填轮帽质量。光孔尺寸为示例，配合轴需实测，未考虑螺纹、偏心或外径公差。</p>
           </details>
           <div class="figtitle"><div><h3>受力后怎么弯？</h3><p>夹住竿底，在竿尖施加 0.01 N 的小力。图中竖向位移已放大。</p></div><div class="legend"><span>当前</span><span>模板</span></div></div>
           <div id="flexplot" class="plot"></div>
@@ -98,47 +95,10 @@
           <div id="details" class="footnote"></div>
         </section>
       </div>
-      <div class="nextrow"><a class="action-link" href="#casting">下一页：抛投模拟 <span aria-hidden="true">→</span></a></div>
-    </section>
-    <section id="casting" class="page" aria-labelledby="casting-title" hidden>
-      <div class="pagehead"><div><p class="eyebrow">02 / 抛投</p><h1 id="casting-title" tabindex="-1">这支竿抛起来怎么样？</h1><p>用当前这支竿试抛。先从饵重入手，不用把所有参数都改一遍。</p></div></div>
-      <div class="workspace">
-        <section class="panel editor" aria-label="抛投参数">
-          <div class="panel-heading"><div><p class="eyebrow">挥竿和钓组</p><h2>抛投设置</h2></div></div>
-          <div id="motion-inputs"></div>
-          <div class="runbox"><button id="cast" class="primary">运行抛投</button></div>
-        </section>
-        <section class="panel output">
-          <div class="panel-heading"><div><p class="eyebrow">随时间变化</p><h2>抛投结果</h2></div><span class="tag">理论模拟</span></div>
-          <div id="castempty" class="empty"><strong>还没有抛投结果</strong><p>点「运行抛投」，这里会显示饵速和线张力的变化。</p></div>
-          <div id="replay" hidden>
-            <div id="castscene" class="plot"></div>
-            <div class="replayControls">
-              <button id="playcast" type="button">播放</button>
-              <input id="castframe" type="range" min="0" step="1" aria-label="抛投帧">
-              <select id="playspeed" aria-label="回放速度"><option value="0.1" selected>0.1 倍速</option><option value="0.25">0.25 倍速</option><option value="1">原速</option></select>
-            </div>
-            <p id="framestats"></p>
-            <button id="peakV" type="button">最高饵速</button>
-            <button id="peakT" type="button">最大张力</button>
-            <button id="peakK" type="button">最大曲率</button>
-            <h3>竿底驱动载荷</h3>
-            <p id="driveStats"></p>
-            <button id="peakForce" type="button">最大合力</button>
-            <button id="peakTorque" type="button">最大绝对力矩</button>
-            <button id="peakPower" type="button">最大绝对功率</button>
-            <button id="driveCSV" type="button">下载驱动数据 CSV</button>
-            <p class="footnote">显示驱动端施加给竿体系统的载荷，向右、向上和逆时针为正。负功率表示驱动端吸收能量。竿底载荷不能直接当作手腕或关节载荷。</p>
-            <p class="footnote">紫点为竿底，绿线为竿身，橙点为饵或坠，点迹为运动轨迹。蓝线连接过线点，松弛时按虚线示意。当前模型不求解松线形状。</p>
-          </div>
-          <div id="castout"></div><div id="castplot" class="plot"></div>
-          <p class="footnote">这是模型里的饵速和线张力，不是实测抛距。</p>
-        </section>
-      </div>
-      <div class="nextrow"><a class="action-link" href="#search">下一页：按目标找方案 <span aria-hidden="true">→</span></a></div>
+      <div class="nextrow"><a class="action-link" href="#search">下一页：找方案 <span aria-hidden="true">→</span></a></div>
     </section>
     <section id="search" class="page" aria-labelledby="search-title" hidden>
-      <div class="pagehead"><div><p class="eyebrow">03 / 方案</p><h1 id="search-title" tabindex="-1">比较候选方案</h1><p>选择一个目标，设定必须满足的范围。先比较，再决定是否应用。</p></div></div>
+      <div class="pagehead"><div><p class="eyebrow">02 / 方案</p><h1 id="search-title" tabindex="-1">找方案</h1><p>这一页有三块：先按目标筛选候选方案，再按手感反推，最后用当前这支竿试抛看看。跳到：<a href="#inverse-area">按手感反推</a> · <a href="#casting">抛投模拟</a></p></div></div>
       <div class="workspace">
         <section class="panel editor" aria-label="搜索条件">
           <div class="panel-heading"><div><p class="eyebrow">先设目标</p><h2>怎么选</h2></div></div>
@@ -205,10 +165,46 @@
           <div id="inverseout" aria-live="polite"></div>
         </section>
       </div>
+      <section id="casting" class="subpage" aria-labelledby="casting-title">
+        <div class="pagehead"><div><p class="eyebrow">抛投模拟</p><h2 id="casting-title" tabindex="-1">这支竿抛起来怎么样？</h2><p>用当前这支竿试抛。先从饵重入手，不用把所有参数都改一遍。</p></div></div>
+        <div class="workspace">
+          <section class="panel editor" aria-label="抛投参数">
+            <div class="panel-heading"><div><p class="eyebrow">挥竿和钓组</p><h2>抛投设置</h2></div></div>
+            <div id="motion-inputs"></div>
+            <div class="runbox"><button id="cast" class="primary">运行抛投</button></div>
+          </section>
+          <section class="panel output">
+            <div class="panel-heading"><div><p class="eyebrow">随时间变化</p><h2>抛投结果</h2></div><span class="tag">理论模拟</span></div>
+            <div id="castempty" class="empty"><strong>还没有抛投结果</strong><p>点「运行抛投」，这里会显示饵速和线张力的变化。</p></div>
+            <div id="replay" hidden>
+              <div id="castscene" class="plot"></div>
+              <div class="replayControls">
+                <button id="playcast" type="button">播放</button>
+                <input id="castframe" type="range" min="0" step="1" aria-label="抛投帧">
+                <select id="playspeed" aria-label="回放速度"><option value="0.1" selected>0.1 倍速</option><option value="0.25">0.25 倍速</option><option value="1">原速</option></select>
+              </div>
+              <p id="framestats"></p>
+              <button id="peakV" type="button">最高饵速</button>
+              <button id="peakT" type="button">最大张力</button>
+              <button id="peakK" type="button">最大曲率</button>
+              <h3>竿底驱动载荷</h3>
+              <p id="driveStats"></p>
+              <button id="peakForce" type="button">最大合力</button>
+              <button id="peakTorque" type="button">最大绝对力矩</button>
+              <button id="peakPower" type="button">最大绝对功率</button>
+              <button id="driveCSV" type="button">下载驱动数据 CSV</button>
+              <p class="footnote">显示驱动端施加给竿体系统的载荷，向右、向上和逆时针为正。负功率表示驱动端吸收能量。竿底载荷不能直接当作手腕或关节载荷。</p>
+              <p class="footnote">紫点为竿底，绿线为竿身，橙点为饵或坠，点迹为运动轨迹。蓝线连接过线点，松弛时按虚线示意。当前模型不求解松线形状。</p>
+            </div>
+            <div id="castout"></div><div id="castplot" class="plot"></div>
+            <p class="footnote">这是模型里的饵速和线张力，不是实测抛距。</p>
+          </section>
+        </div>
+      </section>
       <div class="nextrow"><a class="action-link" href="#export-files">下一页：保存和导出 <span aria-hidden="true">→</span></a></div>
     </section>
     <section id="export-files" class="page" aria-labelledby="export-title" hidden>
-      <div class="pagehead"><div><p class="eyebrow">04 / 文件</p><h1 id="export-title" tabindex="-1">把这支竿带走。</h1><p>两个文件用途不同。下次还要改参数，就保存设计；要看裁片和用料，就下载制造草稿。</p></div></div>
+      <div class="pagehead"><div><p class="eyebrow">03 / 文件</p><h1 id="export-title" tabindex="-1">把这支竿带走。</h1><p>两个文件用途不同。下次还要改参数，就保存设计；要看裁片和用料，就下载制造草稿。</p></div></div>
       <div class="export-grid">
         <section class="panel output file-card"><p class="eyebrow">接着编辑</p><h2>设计文件 <span class="tag">JSON</span></h2><p>保存当前竿型、芯模、铺层、配件、抛投设置、筛选目标、约束与候选值。下次点右上角「导入设计」打开。</p><button class="primary" id="export-page">保存设计 JSON</button></section>
         <section class="panel output file-card"><p class="eyebrow">核对裁片和用料</p><h2>制造草稿 <span class="tag">ZIP</span></h2><p>用当前设计生成裁片 SVG、铺层表、配件表和材料清单。未实测校核，不宜直接下料。</p><button class="primary" id="draft">下载制造 ZIP</button></section>
@@ -220,7 +216,7 @@
       <div class="nextrow"><a class="action-link" href="#design"><span aria-hidden="true">←</span> 回到竿体设计</a></div>
     </section>
     <section id="appearance" class="page" aria-labelledby="appearance-title" hidden>
-      <div class="pagehead"><div><p class="eyebrow">05 / 外观</p><h1 id="appearance-title" tabindex="-1">给这支竿搭个外观。</h1><p>像换装一样挑竿身文字、手把、轮座、轮帽、导环和配色。只管好不好看，不影响前面的计算。</p></div></div>
+      <div class="pagehead"><div><p class="eyebrow">04 / 外观</p><h1 id="appearance-title" tabindex="-1">给这支竿搭个外观。</h1><p>像换装一样挑竿身文字、手把、轮座、轮帽、导环和配色。只管好不好看，不影响前面的计算。</p></div></div>
       <iframe class="appearance-frame" src="/appearance/" title="外观搭配" loading="lazy" allow="clipboard-write"></iframe>
     </section>
   </div>

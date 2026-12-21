@@ -22,7 +22,8 @@ const indicators = [...metrics,
 const indicator = key => indicators.find(([k]) => k === key);
 const goals = [["mass_g","整支竿更轻"],["swing_kg_m2","握点转动惯量更小"],["cg_mm","重心更靠近竿底"]];
 const limitEdge = 1e10;
-const pages = ["design", "casting", "search", "export-files", "appearance"];
+const pages = ["design", "search", "export-files", "appearance"];
+const subpages = {casting:"search", "inverse-area":"search"};
 const storageKey = "openrod.workbench.drafts.v1";
 let activePage, needsStatic = false, sweepResult, sweepPage = 0, showAll = false;
 let startMode = "lure";
@@ -107,10 +108,9 @@ function updatePageStatus() {
   if (!current || running) return;
   if (activePage === "design") {
     status(needsStatic ? "设计已改，图表仍是上次结果。点击「计算竿体」更新。" : "竿体结果与当前设计一致。", needsStatic ? "stale" : "ready");
-  } else if (activePage === "casting") {
-    status($("castempty").hidden ? "已显示当前设计的抛投结果。" : "抛投使用当前设计，不用先回去点「计算竿体」。");
   } else if (activePage === "search") {
-    status(!sweepResult ? "用当前设计做底稿。先选目标，再点击「开始搜索」。":"已显示当前筛选结果。");
+    status((!sweepResult ? "用当前设计做底稿。先选目标，再点击「开始搜索」。":"已显示当前筛选结果。")+
+      ($("castempty").hidden ? "　下方已有当前设计的抛投结果。" : "　试抛直接用当前设计，不用先回去点「计算竿体」。"));
   } else if (activePage === "appearance") {
     status("外观搭配只看样子，不改竿体参数，也不影响计算结果。");
   } else {
@@ -118,14 +118,19 @@ function updatePageStatus() {
   }
 }
 function showPage(page, focus = true) {
-  if (page!=="casting") pauseCast();
+  const anchor = subpages[page];
+  if (anchor) page = anchor;
+  if (page!=="search") pauseCast();
   activePage = pages.includes(page) ? page : "design";
   for (const id of pages) $(id).hidden = id !== activePage;
   for (const a of document.querySelectorAll("[data-page]")) {
     if (a.dataset.page === activePage) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
   }
-  if (focus) {
+  if (anchor) {
+    const target = $(Object.keys(subpages).find(k => subpages[k] === page && location.hash === "#"+k) || "casting");
+    requestAnimationFrame(() => target.scrollIntoView({block:"start"}));
+  } else if (focus) {
     $(activePage).querySelector("h1").focus({preventScroll:true});
     window.scrollTo(0,0);
   }
@@ -1697,6 +1702,7 @@ function loadFinish() {
   const values = {...finishDefaults,...current.finish};
   for (const key of Object.keys(finishDefaults)) {
     const input = $(key);
+    if (!input) continue;      // colours moved to the appearance tab
     input.value = values[key];
     input.oninput = () => {
       if (!input.checkValidity() || !input.value) {
@@ -1713,7 +1719,7 @@ function loadFinish() {
 function drawFinish() {
   const a = {...finishDefaults,...current.finish}, d = current.design;
   const L = d.length_mm;
-  const root = svg("rodview",202,"整竿侧视与握把局部");
+  const root = $("rodview") ? svg("rodview",202,"整竿侧视与握把局部") : null;
   if (!(L>0)) return;
   const parts = d.parts.flatMap(p=>p.positions_mm.map(x=>({x,...current.catalog.parts[p.id]})));
   const seats = parts.filter(p=>p.kind==="seat");
@@ -1740,6 +1746,7 @@ function drawFinish() {
   for(const key of ["hoodLength","hoodDiameter","hoodMode"]) $(key).disabled = !seats.length;
   $("hoodMass").disabled = !seats.length || a.hoodMode==="density";
   $("hoodDensity").disabled = a.hoodMode!=="density";
+  if (!root) return;
   const defs = svgNode(root,"defs");
   for (const [key,color] of Object.entries({metal:"#626d74",shaft:a.paint,handle:{cork:"#c69763",eva:"#232829",wrap:"#484531",none:"#fff"}[a.grip]})) {
     const gradient=svgNode(defs,"linearGradient",{id:"finish-"+key,x2:"0%",y2:"100%"});
