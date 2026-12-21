@@ -39,9 +39,10 @@ button:disabled { opacity:.48; cursor:not-allowed }
 .segments { display:grid; grid-template-columns:1fr 1fr; background:#e6ece1; border-radius:9px; padding:3px; gap:3px }
 .segments button { background:transparent; border-color:transparent; min-height:34px; padding:4px 9px; white-space:nowrap }
 .segments button[aria-pressed=true] { background:var(--white); border-color:var(--line); color:var(--green) }
-.workflow { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; margin:0 0 11px }
+.workflow { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; margin:0 0 11px }
 .workflow a { display:flex; align-items:center; gap:9px; min-width:0; min-height:64px; padding:8px 11px; border:1px solid var(--line); border-radius:11px; background:var(--white); color:var(--ink); text-decoration:none }
 .workflow a:hover { border-color:var(--green) }
+.appearance-frame { display:block; width:100%; height:min(880px,calc(100dvh - 110px)); min-height:560px; border:1px solid var(--line); border-radius:14px; background:#fff }
 .workflow a[aria-current=page] { background:var(--deep); border-color:var(--deep); color:white }
 .workflow strong,.workflow small { display:block }
 .workflow small { font-size:11px; color:var(--muted) }

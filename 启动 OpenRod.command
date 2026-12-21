@@ -25,7 +25,7 @@ import sys, threading, webbrowser
 sys.path.insert(0, str(Path("examples/design").resolve()))
 import workbench
 
-with workbench.HTTPServer(("127.0.0.1", 0), workbench.Handler) as server:
+with workbench.local_server() as server:
     url = f"http://127.0.0.1:{server.server_port}"
     print(f"OpenRod 工作台：{url}（保持终端打开；Ctrl+C 停止）", flush=True)
     threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

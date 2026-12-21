@@ -1,0 +1,32 @@
+"""把外观搭配室打包成一个可以直接双击打开的 HTML 文件。
+
+用法：python examples/appearance/build.py [输出路径]
+默认输出到当前目录下的「OpenRod-外观搭配.html」。
+"""
+
+import sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("OpenRod-外观搭配.html")
+
+html = (here / "dressup.html").read_text(encoding="utf-8")
+app = (here / "dressup.js").read_text(encoding="utf-8")
+three = (here / "three.module.min.js").read_text(encoding="utf-8")
+gltf = (here / "GLTFLoader.js").read_text(encoding="utf-8")
+bgu = (here / "BufferGeometryUtils.js").read_text(encoding="utf-8")
+for name, text in [("dressup.js", app), ("three.module.min.js", three), ("GLTFLoader.js", gltf), ("BufferGeometryUtils.js", bgu)]:
+    if "</script" in text.lower():
+        raise SystemExit(f"{name} 里有 </script>，不能直接内联")
+
+html = html.replace(
+    "<!--THREE-->",
+    '<script id="three-src" type="text/plain">' + three + "</script>"
+    + '<script id="gltf-src" type="text/plain">' + gltf + "</script>"
+    + '<script id="bgu-src" type="text/plain">' + bgu + "</script>",
+).replace(
+    '<script type="module" src="./dressup.js"></script>',
+    '<script type="module">' + app + "</script>",
+)
+out.write_text(html, encoding="utf-8")
+print(f"已生成 {out}（{out.stat().st_size / 1e6:.1f} MB）")

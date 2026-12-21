@@ -27,6 +27,7 @@ from openrod.inverse import solve as inverse_solve, predict as inverse_predict, 
 from openrod import strength
 
 HERE = Path(__file__).resolve().parent
+APPEARANCE = HERE.parent / "appearance"
 PRESETS = ("lure", "fixed")
 METRICS = (
     "mass_g", "cg_mm", "frequency_hz", "compliance_mm_N",
@@ -383,6 +384,14 @@ def draft_zip(case):
     return stream.getvalue()
 
 
+def local_server():
+    """优先用固定端口，浏览器里存的外观搭配和自制零件下次启动还在；端口被占用时退回随机端口。"""
+    try:
+        return HTTPServer(("127.0.0.1", 47615), Handler)
+    except OSError:
+        return HTTPServer(("127.0.0.1", 0), Handler)
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, data, kind, *, status=HTTPStatus.OK, filename=None):
         self.send_response(status)
@@ -390,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -405,6 +414,24 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return host in hosts and (origin is None or origin == "http://" + host)
 
+    def appearance(self):
+        """外观搭配标签页：examples/appearance 里的独立页面，嵌在工作台的 iframe 中。"""
+        name = self.path.removeprefix("/appearance/") or "dressup.html"
+        kinds = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
+        path = APPEARANCE / name
+        if "/" in name or name.startswith(".") or path.suffix not in kinds or not path.is_file():
+            return self.json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
+        kind = kinds[path.suffix]
+        data = path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if not self.allowed():
             return self.json({"error": "仅允许本机访问"}, HTTPStatus.FORBIDDEN)
@@ -416,6 +443,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in assets:
             filename, mime = assets[self.path]
             return self.reply((HERE / filename).read_bytes(), mime)
+        if self.path.startswith("/appearance/"):
+            return self.appearance()
         if self.path in [f"/api/preset/{name}" for name in PRESETS]:
             return self.json(preset(self.path.rsplit("/", 1)[1]))
         self.json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
