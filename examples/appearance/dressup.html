@@ -134,6 +134,23 @@ dialog::backdrop{background:#10181a66;backdrop-filter:blur(4px)}
   #tabs button{font-size:11px;padding:9px 0 7px}
   .grid{gap:7px}
 }
+#open-lab{margin:14px var(--pad) 0;min-height:48px;flex-shrink:0;justify-content:space-between;gap:10px;background:linear-gradient(110deg,#202428,#51575c);color:#f5f7f8;font-size:13px;font-weight:600}
+#open-lab:hover{background:#30373c}
+#open-lab i{font:italic 700 15px Arial;letter-spacing:.05em;color:#bfc5ca;margin-right:6px}
+#open-lab small{font-size:12px;font-weight:500}
+#exit-lab{margin-left:auto;border:1px solid #dadede}
+#lab-caption{position:absolute;left:var(--edge);top:var(--edge);pointer-events:none;color:#51585e;font-size:12px;letter-spacing:.06em}
+#lab-caption small{font-size:11px;letter-spacing:0}
+#lab-caption b{display:block;font:italic 800 clamp(22px,2.5vw,38px)/1.35 Arial;letter-spacing:.02em;color:#242c33}
+body:not(.lab) #exit-lab,body:not(.lab) #lab-caption,.lab :is(.actions,aside,.identity,#markers){display:none}
+.lab main{grid-template-columns:100%;grid-template-rows:100%}
+.lab #stage{background:linear-gradient(155deg,#e9eced,#c1c9cf 68%,#d7dce0)}
+.lab #stage:before{display:none}
+.lab #help{color:#414c54}
+.lab #tools{top:var(--edge);bottom:auto}
+.lab .views nav{flex-wrap:wrap;justify-content:center}
+@media(max-width:540px){.lab .views nav{display:grid;grid-template-columns:repeat(3,1fr);width:100%}.lab .views nav button{padding:0 4px}.lab .views{max-width:340px;width:calc(100% - 18px)}}
+@media(max-height:470px){.lab #help,.lab #lab-caption b{display:none}.lab .views{bottom:7px}.lab #tools{top:7px}}
 </style>
 </head>
 <body>
@@ -145,10 +162,12 @@ dialog::backdrop{background:#10181a66;backdrop-filter:blur(4px)}
     <button id="save" class="ghost" title="保存这一套"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg><span class="label">保存</span></button>
     <button id="poster" class="primary" title="生成搭配海报"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>出海报</button>
   </div>
+  <button id="exit-lab">开始搭配</button>
 </header>
 <main>
   <section id="stage" aria-label="鱼竿三维预览">
     <canvas id="scene" aria-label="拖动旋转，滚轮缩放，右键平移"></canvas>
+    <div id="lab-caption">低可视度涂装 · 分体握柄<b>67 / OPENROD</b><small>外观示意 · 规格待定</small></div>
     <div class="identity">
       <div class="eyebrow">外观搭配 · 枪柄路亚竿</div>
       <h1 id="title">OPENROD</h1>
@@ -168,6 +187,7 @@ dialog::backdrop{background:#10181a66;backdrop-filter:blur(4px)}
   </section>
   <aside>
     <nav id="tabs" aria-label="衣橱分类"></nav>
+    <button id="open-lab" disabled><span><i>67</i> 低可视度涂装</span><small>整竿预览 →</small></button>
     <div id="closet"></div>
     <div class="history">
       <button id="undo" title="撤销"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>

@@ -6,6 +6,10 @@ OpenRod simulates how a planar fishing rod bends and transfers force through a l
 
 **Research prototype.** Motions and material constants in the built-in templates are illustrative, not measurements. Physical validation is pending. Do not use these runs as measured casting distances or structural limits.
 
+[![OpenRod 67 with low-visibility markings, a gold canopy and a split grip](examples/appearance/openrod-67.jpg)](examples/appearance/README.zh-CN.md)
+
+**OpenRod 67** is the default display rod in **04 Appearance**. Rotate it, inspect the markings, or choose **开始搭配** to customize a rod. The display model is a visual reference and does not affect simulations.
+
 ## Start the workbench
 
 On macOS, double-click **启动 OpenRod.command** in the unpacked project. Or, with Python 3.10+ and an active virtual environment, run these commands from the project folder:

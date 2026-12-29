@@ -1,14 +1,19 @@
 """把外观搭配室打包成一个可以直接双击打开的 HTML 文件。
 
-用法：python examples/appearance/build.py [输出路径]
+用法：python examples/appearance/build.py [输出路径] [--low-vis]
 默认输出到当前目录下的「OpenRod-外观搭配.html」。
 """
 
-import sys
+import argparse
+import base64
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("OpenRod-外观搭配.html")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output", nargs="?", type=Path, default=Path("OpenRod-外观搭配.html"))
+parser.add_argument("--low-vis", action="store_true", help="打开文件时直接预览低可视度涂装")
+args = parser.parse_args()
+out = args.output
 
 html = (here / "dressup.html").read_text(encoding="utf-8")
 app = (here / "dressup.js").read_text(encoding="utf-8")
@@ -31,11 +36,15 @@ for ok, message in checks:
     if not ok:
         raise SystemExit("打包失败：" + message)
 
+model = base64.b64encode((here / "low-vis.glb").read_bytes()).decode("ascii")
+if args.low_vis:
+    html = html.replace("<body>", '<body data-preview="low-vis">')
 html = html.replace(
     "<!--THREE-->",
     '<script id="three-src" type="text/plain">' + three + "</script>"
     + '<script id="gltf-src" type="text/plain">' + gltf + "</script>"
-    + '<script id="bgu-src" type="text/plain">' + bgu + "</script>",
+    + '<script id="bgu-src" type="text/plain">' + bgu + "</script>"
+    + '<script id="low-vis-src" type="text/plain">' + model + "</script>",
 ).replace(
     '<script type="module" src="./dressup.js"></script>',
     '<script type="module">' + app + "</script>",

@@ -945,6 +945,9 @@ const orbit = { target: new THREE.Vector3(), dist: 500, theta: 0, phi: 1.2 };
 let tween = null;
 let needsRender = true;
 let spinning = false;
+let labActive = false, labModel = null, labRequest = null, previousView = null;
+const labFill = new THREE.DirectionalLight(0xf2f6ff, 1.1);
+labFill.position.set(0, 2, -6);
 
 function setOrbit(o) {
   orbit.target.set(...o.target);
@@ -954,10 +957,12 @@ function setOrbit(o) {
 }
 
 function goView(name, animate = true) {
-  const v = VIEWS[name];
+  const v = labActive ? labView(name) : VIEWS[name];
+  if (labActive) animate = false; // 跨面旋转会让镜头穿过竿身
   currentView = name;
   renderViews();
   if (!animate) {
+    tween = null;
     setOrbit(v);
     needsRender = true;
     return;
@@ -974,7 +979,9 @@ function applyOrbit(cam, o) {
 function resize() {
   const r = canvas.parentElement.getBoundingClientRect();
   renderer.setSize(r.width, r.height, false);
-  camera.aspect = r.width / Math.max(1, r.height);
+  const lastDist = labActive && LAB_VIEWS[currentView] ? labView(currentView).dist : 0;
+  camera.aspect = Math.max(1, r.width) / Math.max(1, r.height);
+  if (lastDist) orbit.dist *= labView(currentView).dist / lastDist;
   camera.updateProjectionMatrix();
   needsRender = true;
 }
@@ -1025,7 +1032,7 @@ canvas.addEventListener("wheel", (e) => {
   orbit.dist = clampDist(orbit.dist * Math.exp(e.deltaY * 0.0012));
   needsRender = true;
 }, { passive: false });
-const clampDist = (d) => Math.min(3200, Math.max(35, d));
+const clampDist = (d) => Math.min(labActive ? 16000 : 3200, Math.max(35, d));
 function pan(dx, dy) {
   const h = canvas.clientHeight || 1;
   const k = (2 * orbit.dist * Math.tan((camera.fov * Math.PI) / 360)) / h;
@@ -1267,6 +1274,7 @@ function promptFor(slot) {
 
 const STORE = "openrod.dressup.v1";
 await loadCustomParts();
+let sharedLook = false;
 let state = loadCurrent();
 let rod = null;
 let preview = null; // 鼠标悬停试穿时的临时搭配
@@ -1281,7 +1289,11 @@ function loadCurrent() {
     // 用过一次就从地址栏去掉，免得以后刷新又盖掉最新的搭配
     history.replaceState(null, "", location.pathname + location.search);
     try {
-      return sanitize(JSON.parse(decodeURIComponent(escape(atob(hash.slice(5))))));
+      const shared = JSON.parse(decodeURIComponent(escape(atob(hash.slice(5)))));
+      if (SLOTS.every(slot => typeof shared?.[slot]?.item === "string") && typeof shared.words?.name === "string") {
+        sharedLook = true;
+        return sanitize(shared);
+      }
     } catch {}
   }
   try {
@@ -1331,13 +1343,15 @@ function commit(next, changed) {
   afterChange(changed);
 }
 
-function afterChange(changed) {
+function afterChange(changed, persist = true) {
   preview = null;
   showRod(state);
   if (changed) flash = { slots: [changed].flat(), t0: performance.now() };
-  try {
-    localStorage.setItem(STORE + ".current", JSON.stringify(state));
-  } catch {}
+  if (persist) {
+    try {
+      localStorage.setItem(STORE + ".current", JSON.stringify(state));
+    } catch {}
+  }
   renderIdentity();
   renderCloset();
   $("undo").disabled = !past.length;
@@ -1389,7 +1403,7 @@ function renderTabs() {
 }
 
 function renderViews() {
-  $("views").innerHTML = Object.entries(VIEWS).map(([id, v]) => `<button data-view="${id}" aria-pressed="${id === currentView}">${v.label}</button>`).join("");
+  $("views").innerHTML = Object.entries(labActive ? LAB_VIEWS : VIEWS).map(([id, v]) => `<button data-view="${id}" aria-pressed="${id === currentView}">${labActive ? v[0] : v.label}</button>`).join("");
 }
 
 function styleTags(s) {
@@ -1663,6 +1677,7 @@ function renderThumb(key) {
 }
 
 function drawThumbs() {
+  if (labActive) return;
   const slots = [...document.querySelectorAll("[data-thumb]")];
   if (!slots.length) return;
   // 嵌在工作台的隐藏标签页里时画布尺寸为 0，等显示出来再画
@@ -1718,7 +1733,7 @@ function placeMarkers() {
 function render() {
   applyOrbit(camera, orbit);
   renderer.render(scene, camera);
-  placeMarkers();
+  if (!labActive) placeMarkers();
 }
 
 function loop() {
@@ -1776,7 +1791,10 @@ $("tabs").addEventListener("click", (e) => {
 });
 $("views").addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
-  if (b) goView(b.dataset.view);
+  if (b) {
+    if (labActive) stopSpin();
+    goView(b.dataset.view);
+  }
 });
 $("markers").addEventListener("click", (e) => {
   const b = e.target.closest("[data-marker]");
@@ -1882,7 +1900,7 @@ $("redo").addEventListener("click", () => {
   afterChange(SLOTS);
 });
 $("restore").addEventListener("click", () => commit({ ...structuredClone(DEFAULT), words: state.words }, SLOTS));
-$("reset").addEventListener("click", () => goView(currentView));
+$("reset").addEventListener("click", () => { stopSpin(); goView(currentView); });
 $("spin").addEventListener("click", () => {
   spinning = !spinning;
   $("spin").setAttribute("aria-pressed", String(spinning));
@@ -2065,6 +2083,117 @@ function toast(msg) {
   toastTimer = setTimeout(() => (t.hidden = true), 2200);
 }
 
+/* 低可视度整竿只供预览，独立于衣橱、历史记录和浏览器存档。
+   坐标沿用 a7 轮座原点。视角给出横向画幅，竖屏下也能看全字标。 */
+const LAB_VIEWS = {
+  signature: ["轮座", 95, -4, 290, 171, 99],
+  display: ["展示面", 162, 0, 139, 174, 85],
+  spec: ["规格面", 162, 0, 139, 5, 85],
+  warning: ["底部警示", 319, 0, 121, 180, 179],
+  badge: ["铭牌", 64, 8, 60, 180, 12],
+  sleeve: ["锁头", 125, 0, 59, 172, 85],
+  grip: ["握柄", -1, -5, 549, 173, 96],
+  guide: ["首导环", 497, 7, 80, 198, 78],
+  full: ["整竿", 751, 0, 2150, 180, 88],
+};
+
+const labHelp = $("help").textContent;
+function labView(name) {
+  const [, x, y, width, az, polar] = LAB_VIEWS[name];
+  const span = Math.max(width / Math.max(camera.aspect, .1), width > 400 ? 110 : 56);
+  return { target: [x, y, 0], dist: span / (2 * Math.tan(camera.fov * Math.PI / 360)),
+    theta: THREE.MathUtils.degToRad(az), phi: THREE.MathUtils.degToRad(polar) };
+}
+
+async function loadLabModel() {
+  const inline = $("low-vis-src");
+  let bytes;
+  if (inline) {
+    bytes = Uint8Array.from(atob(inline.textContent), ch => ch.charCodeAt(0)).buffer;
+  } else {
+    const response = await fetch("./low-vis.glb");
+    if (!response.ok) throw new Error("GLB " + response.status);
+    bytes = await response.arrayBuffer();
+  }
+  const loader = await gltfLoader();
+  // 仅此模型使用 img 解码内嵌 PNG，沿用工作台的 img-src blob: 策略。
+  loader.register(parser => {
+    parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+    return { name: "OpenRodPreviewImages" };
+  });
+  const model = (await loader.parseAsync(bytes, "")).scene;
+  const maps = new Set();
+  model.traverse(obj => {
+    const map = obj.material?.map;
+    if (map) {
+      maps.add(map);
+      map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    }
+  });
+  if (maps.size !== 5) {
+    dispose(model);
+    throw new Error("低可视度涂装贴图缺失");
+  }
+  return model;
+}
+
+async function openLab(initial = false) {
+  if (labActive) return;
+  clearTimeout(hoverTimer);
+  clearTimeout(thumbTimer);
+  if (preview) tryOn(null);
+  stopSpin();
+  tween = null;
+  previousView = { name: currentView, target: orbit.target.toArray(), dist: orbit.dist, theta: orbit.theta, phi: orbit.phi };
+  labActive = true;
+  document.body.classList.add("lab");
+  $("exit-lab").textContent = initial ? "开始搭配" : "← 返回搭配";
+  if (!initial) $("exit-lab").focus({ preventScroll: true });
+  $("help").textContent = "拖动旋转 · 滚轮缩放 · 右键平移 · 67 和 XX 为示意";
+  $("loading").textContent = "正在载入低可视度涂装…";
+  $("loading").hidden = false;
+  rod.visible = false;
+  resize();
+  goView(initial ? "signature" : "display", false);
+  try {
+    labRequest ??= loadLabModel();
+    labModel = await labRequest;
+    if (labActive && !labModel.parent) scene.add(labModel, labFill);
+  } catch (error) {
+    labRequest = null;
+    if (!labActive) return;
+    console.error(error);
+    closeLab();
+    toast("涂装预览加载失败，请重新打开预览");
+  } finally {
+    $("loading").hidden = true;
+    needsRender = true;
+  }
+}
+
+function closeLab() {
+  if (!labActive) return;
+  stopSpin();
+  tween = null;
+  if (labModel) scene.remove(labModel, labFill);
+  rod.visible = true;
+  labActive = false;
+  document.body.classList.remove("lab");
+  $("loading").hidden = true;
+  $("help").textContent = labHelp;
+  currentView = previousView.name;
+  setOrbit(previousView);
+  renderViews();
+  resize();
+  queueThumbs();
+  $("open-lab").focus({ preventScroll: true });
+}
+$("open-lab").addEventListener("click", () => openLab());
+$("exit-lab").addEventListener("click", closeLab);
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape" && labActive) closeLab();
+});
+
 /* ---------------------------------------------------------------- 启动 */
 
 if (window.top !== window) document.body.classList.add("embedded");
@@ -2073,7 +2202,24 @@ renderViews();
 renderMarkers();
 resize();
 goView("handle", false);
-afterChange(null);
+// 打开分享或预览不会覆盖本机当前搭配，实际换装后再保存。
+afterChange(null, false);
 $("loading").hidden = true;
+$("open-lab").disabled = false;
 requestAnimationFrame(loop);
+// 旧版会自动保存未编辑的初始套装。只把初始状态视为默认，分享链接总是优先。
+const useDisplayRod = !sharedLook && (location.hash === "#low-vis" ||
+  document.body.dataset.preview === "low-vis" || JSON.stringify(state) === JSON.stringify(DEFAULT));
+if (useDisplayRod) {
+  // 工作台启动时外观页可能尚未显示，等到可见再取整竿文件。
+  if (canvas.clientWidth) openLab(true);
+  else {
+    const onVisible = new ResizeObserver(() => {
+      if (!canvas.clientWidth) return;
+      onVisible.disconnect();
+      openLab(true);
+    });
+    onVisible.observe(canvas);
+  }
+}
 window.__dressup = { state: () => state, goView, selectTab, render, wear, scene, camera, orbit, renderer };
