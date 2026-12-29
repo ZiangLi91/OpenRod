@@ -30,7 +30,7 @@ from openrod import strength
 
 HERE = Path(__file__).resolve().parent
 APPEARANCE = HERE.parent / "appearance"
-APPEARANCE_FILES = ("dressup.html", "dressup.js", "three.module.min.js", "GLTFLoader.js", "BufferGeometryUtils.js")
+APPEARANCE_FILES = ("dressup.html", "dressup.js", "three.module.min.js", "GLTFLoader.js", "BufferGeometryUtils.js", "low-vis.glb")
 FIXED_PORT = 47615
 PRESETS = ("lure", "fixed")
 METRICS = (
@@ -436,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
         if name not in APPEARANCE_FILES:
             return self.json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
         kind = "text/html; charset=utf-8" if name.endswith(".html") else "text/javascript; charset=utf-8"
+        if name.endswith(".glb"):
+            kind = "model/gltf-binary"
         data = (APPEARANCE / name).read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", kind)
